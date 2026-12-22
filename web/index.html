@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Z-Image-Turbo · 本地生图</title>
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="mark" aria-hidden="true"></span>Z-Image-Turbo</div>
+  <span class="system"><i></i><span id="connection">正在连接</span><span class="chip">MLX</span></span>
+</header>
+<main>
+  <form id="controls">
+    <div class="line">
+      <label for="prompt">画面描述</label>
+      <div>
+        <button type="button" class="flat" id="undo" hidden>还原原文</button>
+        <button type="button" class="flat" id="clear">清空</button>
+      </div>
+    </div>
+    <textarea id="prompt" maxlength="3000" required placeholder="描述人物、环境、光线和画面风格…"></textarea>
+    <button type="button" id="describe" title="用本地 Qwen4 按原意扩写中文描述，补充构图和光影" disabled>AI 优化</button>
+    <div class="line"><label for="size">画幅</label><span id="pixels"></span></div>
+    <div class="ratios" id="ratios" role="group" aria-label="画幅比例">
+      <button type="button" data-ratio="3:4"><b></b>3:4</button>
+      <button type="button" data-ratio="1:1"><b></b>1:1</button>
+      <button type="button" data-ratio="4:3"><b></b>4:3</button>
+      <button type="button" data-ratio="2:3"><b></b>2:3</button>
+      <button type="button" data-ratio="3:2"><b></b>3:2</button>
+    </div>
+    <select id="size" aria-label="分辨率"></select>
+    <div class="pair">
+      <label>采样步数<input id="steps" type="number" min="1" max="20" value="9" required></label>
+      <label>随机种子<span class="seed"><input id="seed" type="number" min="0" max="4294967295" placeholder="随机"><button type="button" id="random" title="更换种子" aria-label="更换种子">⚄</button></span></label>
+    </div>
+    <div class="actions">
+      <div id="feedback" role="status"></div>
+      <progress id="progress" hidden></progress>
+      <button class="primary" id="create" type="submit" disabled><span aria-hidden="true">✦</span> 生成图片</button>
+      <button id="cancel" type="button" hidden>取消生成</button>
+    </div>
+  </form>
+  <section class="preview" aria-label="图片预览">
+    <div class="line toolbar">
+      <strong>预览</strong>
+      <div class="tools" hidden><button class="flat" id="zoom">放大</button><a id="download" download>↓　下载原图</a></div>
+    </div>
+    <div class="canvas">
+      <p id="empty">生成的图片会显示在这里</p>
+      <button class="picture" hidden aria-label="放大预览图"><img id="hero" alt="生成图片预览"></button>
+    </div>
+    <div class="line metadata"><div><strong id="caption"></strong><div id="info"></div></div><button type="button" id="reuse" hidden>复用参数</button></div>
+  </section>
+  <aside>
+    <div class="history-toolbar">
+      <div class="line history-heading">
+        <strong>历史</strong>
+        <button type="button" id="select-history" class="flat" aria-controls="gallery" disabled>选择</button>
+      </div>
+      <div id="history-actions" hidden>
+        <button type="button" id="select-all" class="flat">全选</button>
+        <button type="button" id="clear-history" disabled>删除 (0)</button>
+      </div>
+    </div>
+    <div id="gallery"></div>
+  </aside>
+</main>
+<dialog id="lightbox" aria-label="原图"><button id="close" aria-label="关闭">×</button><img alt="生成的原图"></dialog>
+<dialog id="confirm-clear" aria-labelledby="clear-title" aria-describedby="clear-detail">
+  <h2 id="clear-title">删除选中的 <span id="history-count"></span> 张图片？</h2>
+  <p id="clear-detail">原图、缩略图和生成参数将一起移到 Mac 废纸篓。</p>
+  <div class="tools">
+    <button type="button" id="keep-history" autofocus>取消</button>
+    <button type="button" id="trash-history">移到废纸篓</button>
+  </div>
+</dialog>
+</body>
+</html>

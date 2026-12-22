@@ -1,0 +1,6 @@
+.DS_Store
+.venv/
+models/
+studio.log
+__pycache__/
+*.py[cod]
