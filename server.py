@@ -28,6 +28,8 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from script.render_admission import DRAFT_ID, PROTOCOL
+
 ROOT = Path(__file__).resolve().parent
 DEFAULT_MODEL = 'z-image-turbo'
 MODEL = dict(name='Z-Image-Turbo', precision='BF16', quantization=None, steps=9, cli='mflux-generate-z-image-turbo')
@@ -96,9 +98,21 @@ def check_splash_config(model_id):
     model = models[model_id]
     draft = model['dflash_draft_model']
     if (not re.fullmatch(r'Qwen4-[\w.-]+', model_id, re.I)
-            or model['external_engine'] != 'splash' or not isinstance(draft, str) or not draft or draft == model_id):
+            or model['external_engine'] != 'splash' or draft != DRAFT_ID):
         raise RuntimeError('oMLX model is outside the guarded Splash path')
     return draft
+
+
+class AdmissionUnavailable(RuntimeError):
+    pass
+
+
+async def guarded_pool_status(client):
+    response = await client.get('/v1/models/status')
+    pool = response.raise_for_status().json()
+    if type(pool.get('render_admission')) is not int or pool['render_admission'] != PROTOCOL:
+        raise AdmissionUnavailable('oMLX render admission is inactive')
+    return pool
 
 
 async def guarded_pool_empty(client, status):
@@ -106,8 +120,7 @@ async def guarded_pool_empty(client, status):
     # briefly outlive the server after a crash, so check that process too.
     model_id = status['default_model']
     draft = check_splash_config(model_id)
-    response = await client.get('/v1/models/status')
-    pool = response.raise_for_status().json()
+    pool = await guarded_pool_status(client)
     entries = pool['models']
     if (not isinstance(entries, list) or len(entries) != 2
             or type(pool['model_count']) is not int or type(status['models_discovered']) is not int
@@ -204,36 +217,44 @@ async def finish_ttl_change(operation):
 
 
 @asynccontextmanager
-async def handoff_client():
+async def handoff_client(job=None):
     # A second server can run startup recovery before it tries to bind 7860.
     # Keep ownership of the journal even while Splash holds the render lock.
     with render_lock_file('render-ttl.lock') as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        while True:
+            try:
+                fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if job is None:
+                    raise
+                job['state'] = 'waiting_model'
+                await asyncio.sleep(0.1)
         async with omlx_client(timeout=3) as client:
             yield client
 
 
 async def acquire_render_lock(lock, job):
-    async with handoff_client() as client:
+    async with asyncio.timeout(MODEL_WAIT_SECONDS), handoff_client(job) as client:
         await finish_ttl_change(restore_idle_ttl(client))
+        await guarded_pool_status(client)
         requested = False
         write_uncertain = False
         try:
-            async with asyncio.timeout(MODEL_WAIT_SECONDS):
-                while True:
-                    status = await omlx_status(client)
-                    loaded = loaded_model_ids(status)
-                    idle = idle_pool(status)
-                    if idle and not requested and loaded and loaded == [status.get('default_model')]:
-                        job['state'] = 'waiting_model'
-                        requested = True
-                        write_uncertain = True
-                        await finish_ttl_change(shorten_idle_ttl(client, loaded[0]))
-                        write_uncertain = False
-                    if idle and not loaded and await try_render_lock(client, lock):
-                        return
+            while True:
+                status = await omlx_status(client)
+                loaded = loaded_model_ids(status)
+                idle = idle_pool(status)
+                if idle and not requested and loaded == [status['default_model']]:
                     job['state'] = 'waiting_model'
-                    await asyncio.sleep(0.5)
+                    requested = True
+                    write_uncertain = True
+                    await finish_ttl_change(shorten_idle_ttl(client, loaded[0]))
+                    write_uncertain = False
+                if idle and not loaded and await try_render_lock(client, lock):
+                    return
+                job['state'] = 'waiting_model'
+                await asyncio.sleep(0.5)
         finally:
             if requested:
                 await finish_ttl_change(restore_idle_ttl(client, write_uncertain=write_uncertain))
@@ -517,6 +538,9 @@ async def generate(job, source_data=None):
         job['state'] = 'cancelled'
         remember_terminal_job(job)
         raise
+    except AdmissionUnavailable:
+        job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
+        remember_terminal_job(job)
     except Exception:
         logging.exception('Image generation failed')
         job.update(state='error', message='无法安全取得模型内存，或生图失败。请检查 oMLX 状态和运行日志。')
