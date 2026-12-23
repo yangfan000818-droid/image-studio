@@ -26,8 +26,15 @@ label, strong { font-weight: 550 }
 .flat:hover { color: var(--accent); background: transparent }
 textarea, select, input[type=number] { width: 100%; background: #141517; display: block; color: #e8e9e5 }
 textarea { resize: vertical; min-height: 114px; height: clamp(130px, 20vh, 238px); line-height: 1.75; margin: 8px 0; padding: 12px; scrollbar-width: thin }
-#describe { padding: 7px; font-size: 13px; margin-bottom: 18px }
-#describe:hover:enabled { color: var(--accent) }
+.edit-input { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 7px 9px; margin-bottom: 15px; color: var(--muted); font-size: 12px }
+.upload { position: relative; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; color: #e8e9e5; background: #242527; text-align: center }
+.upload:hover { background: #313334 }
+.upload:focus-within { outline: 2px solid var(--accent); outline-offset: 2px }
+.edit-input input[type=file] { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; padding: 0 }
+.edit-input .strength { grid-column: 1; white-space: nowrap }
+.edit-input input[type=range] { grid-column: 2 / -1; width: 100%; padding: 0; margin: 0; accent-color: var(--accent) }
+#clear-source { grid-column: 3; grid-row: 1; font-size: 12px }
+#source-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .ratios { display: flex; gap: 6px; margin: 10px 0 }
 .ratios button { flex: 1; padding: 8px 0 6px; color: #c5c6c6; font-size: 12px }
 .ratios b { height: 18px; width: 14px; display: block; border: 1.5px solid; border-radius: 2px; margin: 0 auto 5px }

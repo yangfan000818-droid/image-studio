@@ -14,29 +14,34 @@ const feedback = el('#feedback')
 const progress = el('#progress')
 const gallery = el('#gallery')
 const clearDialog = el('#confirm-clear')
-let originalPrompt
-let optimizedPrompt
-let optimizing = false
 let clearing = false
 let historyRevision
 let selected
 let marked
 let seenJob
+let jobRevision = 0
+let submitting = false
 let busy = false
 let loaded = false
+let sourceData
+let sourceLoading = false
+let sourceRevision = 0
+let serviceCapabilities
+const terminalStates = new Set(['done','error','cancelled'])
 
 function recordModel(record) {
   return record.model || 'z-image-turbo'
 }
+function historyRecord(record) {
+  return {
+    ...record,
+    steps: Number.isFinite(record.steps) && record.steps >= 1 ? record.steps : 9,
+    seed: Number.isFinite(record.seed) ? record.seed : '—',
+    seconds: Number.isFinite(record.seconds) ? record.seconds : 0
+  }
+}
 function modelName(record) {
   return recordModel(record) === 'z-image-turbo' ? 'Z-Image-Turbo' : 'Anima Turbo'
-}
-function resetPrompt(text) {
-  originalPrompt = undefined
-  optimizedPrompt = undefined
-  el('#undo').hidden = true
-  promptField.value = text
-  if (!busy) feedback.textContent = ''
 }
 function chooseRatio(ratio, index = 1) {
   for (const button of ratios) button.setAttribute('aria-pressed', String(button.dataset.ratio === ratio))
@@ -48,8 +53,20 @@ function chooseRatio(ratio, index = 1) {
 function updateSize() {
   el('#pixels').textContent = sizeField.value.replace('x', ' × ')
 }
+function clearSourceInput() {
+  sourceRevision++
+  sourceData = undefined
+  sourceLoading = false
+  el('#source-image').value = ''
+  el('#source-name').textContent = ''
+  updateSourceControls()
+}
+function updateSourceControls() {
+  el('#clear-source').hidden = el('.strength').hidden = el('#image-strength').hidden = !sourceData
+}
 function restore(record) {
-  resetPrompt(record.prompt)
+  clearSourceInput()
+  promptField.value = record.prompt
   const value = record.width + 'x' + record.height
   const ratio = Object.keys(sizes).find(key => sizes[key].some(pair => pair.join('x') === value))
   if (ratio) {
@@ -61,7 +78,11 @@ function restore(record) {
     updateSize()
   }
   el('#steps').value = record.steps
-  el('#seed').value = record.seed
+  el('#seed').value = Number.isFinite(record.seed) ? record.seed : ''
+  const strength = Number.isFinite(record.image_strength) ? record.image_strength : 0.75
+  el('#image-strength').value = String(strength)
+  el('#strength-value').textContent = String(strength)
+  feedback.textContent = record.mode === 'image-to-image' ? '历史源图已清理，请重新选择参考图。' : ''
 }
 function show(record) {
   selected = record
@@ -90,13 +111,15 @@ function show(record) {
 }
 async function api(path, body) {
   const options = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {}
+  options.redirect = 'error'
   const response = await fetch('/api/' + path, options)
   const result = await response.json()
   if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '请检查提示词和参数。')
   return result
 }
-async function refreshHistory(newest) {
+async function refreshHistory(newest, revision = jobRevision) {
   const records = await api('history')
+  if (revision !== jobRevision) return
   if (marked) {
     const remaining = records.filter(record => marked.has(record.id))
     if (remaining.length !== marked.size) clearDialog.close()
@@ -104,6 +127,7 @@ async function refreshHistory(newest) {
   }
   gallery.replaceChildren()
   for (const record of records) {
+    Object.assign(record, historyRecord(record))
     const button = document.createElement('button')
     button.type = 'button'
     button.dataset.id = record.id
@@ -131,10 +155,10 @@ async function refreshHistory(newest) {
   updateControls()
 }
 function updateControls() {
-  const blocked = busy || optimizing || clearing
-  el('#create').disabled = el('#describe').disabled = blocked
+  const blocked = busy || submitting || clearing || sourceLoading
+  el('#create').disabled = blocked
   el('#reuse').disabled = blocked
-  promptField.readOnly = el('#undo').disabled = el('#clear').disabled = optimizing
+  promptField.readOnly = el('#clear').disabled = busy
   updateSelection()
 }
 function updateSelection() {
@@ -144,7 +168,7 @@ function updateSelection() {
   el('#history-actions').hidden = !marked
   el('#select-all').disabled = clearing
   el('#select-all').textContent = count === gallery.childElementCount ? '取消全选' : '全选'
-  el('#clear-history').disabled = busy || optimizing || clearing || !count
+  el('#clear-history').disabled = busy || submitting || clearing || !count
   el('#clear-history').textContent = '删除 (' + count + ')'
   for (const button of gallery.children) {
     button.disabled = clearing
@@ -154,38 +178,47 @@ function updateSelection() {
 }
 function displayJob(job) {
   const state = job?.state
-  busy = Boolean(job) && !['done','error','cancelled'].includes(state)
+  busy = Boolean(job) && !terminalStates.has(state)
   updateControls()
   el('#create').hidden = busy
   el('#cancel').hidden = !busy
   el('#cancel').disabled = state === 'stopping'
   progress.hidden = !busy
   if (!job) return
-  progress.max = job.steps
-  if (job.step) progress.value = job.step
+  const step = job.progress_step ?? job.step
+  const steps = job.progress_steps ?? job.steps
+  progress.max = steps
+  if (step !== undefined && step !== null) progress.value = step
   else progress.removeAttribute('value')
   feedback.textContent = {
-    queued:'准备生成…', waiting:'等待 oMLX 释放内存，Qwen4 空闲 5 分钟后自动卸载。',
-    loading:'正在加载本地模型…', generating:'生成中 · ' + job.step + ' / ' + job.steps + ' 步',
+    queued:'准备生成…', unloading_model:'正在卸载已加载模型…', waiting:'等待模型释放内存…', waiting_model:'等待 oMLX 释放模型内存…',
+    preparing:'正在准备参考图…', loading:'正在加载本地模型…', generating:'生成中 · ' + step + ' / ' + steps + ' 步',
     saving:'正在保存图片…', stopping:'正在取消…', cancelled:'已取消生成', error:job.message
   }[state] || ''
+  if (state === 'done') feedback.textContent = job.mode === 'image-to-image' ? '图生图已完成。' : '图片已生成。'
 }
 async function poll() {
+  const revision = jobRevision
   try {
+    if (submitting) return
     const status = await api('status')
+    if (revision !== jobRevision) return
     const job = status.job
+    serviceCapabilities = status.capabilities || {}
     el('.system').classList.add('online')
     el('#connection').textContent = '本机已连接'
     el('.chip').textContent = 'MLX · ' + status.precision
     const changed = job?.id !== seenJob
     const generated = job?.state === 'done' && (busy || changed)
     if (!loaded || historyRevision !== status.history_revision || generated) {
-      await refreshHistory(generated ? job.id : selected?.id)
+      await refreshHistory(generated ? job.id : selected?.id, revision)
+      if (revision !== jobRevision) return
       historyRevision = status.history_revision
     }
-    if (busy || changed) displayJob(job)
+    if (busy || changed || (job && !terminalStates.has(job.state))) displayJob(job)
     seenJob = job?.id
   } catch {
+    if (revision !== jobRevision) return
     el('.system').classList.remove('online')
     el('#connection').textContent = '重新连接中…'
   } finally {
@@ -198,49 +231,102 @@ function hasPrompt() {
   promptField.focus()
   return false
 }
-async function optimize() {
-  if (busy || optimizing || clearing || !hasPrompt()) return
-  optimizing = true
-  updateControls()
-  feedback.textContent = 'Qwen4 正在扩写中文画面描述…'
-  try {
-    const prompt = promptField.value === optimizedPrompt ? originalPrompt : promptField.value
-    const result = await api('optimize', {prompt})
-    originalPrompt = prompt
-    optimizedPrompt = result.prompt
-    promptField.value = result.prompt
-    promptField.scrollTop = 0
-    el('#undo').hidden = false
-    feedback.textContent = '提示词已更新，可编辑后生成。'
-  } catch (err) {
-    feedback.textContent = err.message
-  } finally {
-    optimizing = false
-    updateControls()
-  }
-}
 form.onsubmit = async event => {
   event.preventDefault()
-  if (busy || optimizing || clearing || !hasPrompt()) return
+  if (busy || submitting || clearing || sourceLoading || !hasPrompt()) return
   const [width,height] = sizeField.value.split('x').map(Number)
-  el('#create').disabled = true
+  submitting = true
+  jobRevision++
+  updateControls()
   try {
-    const job = await api('generate', {
+    if (sourceData && !serviceCapabilities) {
+      const status = await api('status')
+      serviceCapabilities = status.capabilities || {}
+    }
+    if (sourceData && serviceCapabilities.image_to_image !== true) {
+      throw new Error('当前 7860 服务不支持图生图，请重启服务后重试。')
+    }
+    const payload = {
       prompt:promptField.value.trim(), width, height, steps:el('#steps').valueAsNumber,
       seed:el('#seed').value === '' ? null : el('#seed').valueAsNumber
-    })
+    }
+    /** @type {Record<string, unknown>} */
+    const requestBody = payload
+    if (sourceData) {
+      requestBody.image_data = sourceData
+      requestBody.image_strength = Number(el('#image-strength').value)
+    }
+    const job = await api('generate', requestBody)
     seenJob = job.id
     displayJob(job)
   } catch (err) {
     feedback.textContent = err.message
   } finally {
+    submitting = false
     updateControls()
   }
 }
+el('#source-image').onchange = async event => {
+  const revision = ++sourceRevision
+  const file = event.target.files?.[0]
+  sourceData = undefined
+  sourceLoading = false
+  el('#source-name').textContent = ''
+  updateSourceControls()
+  if (!file) {
+    updateControls()
+    return
+  }
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type) || !file.size || file.size > 12 * 1024 * 1024) {
+    event.target.value = ''
+    el('#source-name').textContent = '仅支持 12 MiB 以内 PNG、JPEG 或 WebP'
+    updateControls()
+    return
+  }
+  sourceLoading = true
+  updateControls()
+  let data
+  try {
+    data = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = () => reject(new Error('无法读取源图'))
+      reader.readAsDataURL(file)
+    })
+  } catch (error) {
+    if (revision !== sourceRevision) return
+    event.target.value = ''
+    sourceLoading = false
+    feedback.textContent = error.message
+    updateControls()
+    return
+  }
+  if (revision !== sourceRevision) return
+  sourceData = data
+  sourceLoading = false
+  el('#source-name').textContent = sourceData ? file.name : ''
+  if (!busy) feedback.textContent = ''
+  updateSourceControls()
+  updateControls()
+}
+el('#clear-source').onclick = () => {
+  clearSourceInput()
+  updateControls()
+}
+el('#image-strength').oninput = event => { el('#strength-value').textContent = event.target.value }
 el('#cancel').onclick = async () => {
+  const id = seenJob
+  jobRevision++
   el('#cancel').disabled = true
-  try { displayJob(await api('cancel/' + seenJob, {})) }
-  catch (err) { feedback.textContent = err.message }
+  try {
+    const job = await api('cancel/' + id, {})
+    if (seenJob === id && job.id === id) {
+      jobRevision++
+      displayJob(job)
+    }
+  } catch (err) {
+    if (seenJob === id && busy) feedback.textContent = err.message
+  }
 }
 el('#select-history').onclick = () => {
   marked = marked ? undefined : new Set()
@@ -276,9 +362,7 @@ async function clearHistory(ids) {
     updateControls()
   }
 }
-el('#describe').onclick = optimize
-el('#undo').onclick = () => { resetPrompt(originalPrompt); promptField.focus() }
-el('#clear').onclick = () => { resetPrompt(''); promptField.focus() }
+el('#clear').onclick = () => { promptField.value = ''; feedback.textContent = ''; promptField.focus() }
 el('#random').onclick = () => { el('#seed').value = crypto.getRandomValues(new Uint32Array(1))[0] }
 el('#reuse').onclick = () => { restore(selected); promptField.focus() }
 for (const button of ratios) button.onclick = () => chooseRatio(button.dataset.ratio, Math.min(sizeField.selectedIndex, 2))
