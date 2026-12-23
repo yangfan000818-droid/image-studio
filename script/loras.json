@@ -1,0 +1,79 @@
+[
+  {
+    "id": "mj",
+    "name": "MJ · 电影感",
+    "file": "mj.safetensors",
+    "scale": 0.65,
+    "trigger": "",
+    "hint": "适合电影构图与戏剧光影。写清主光方向、景别和色调。",
+    "url": "https://huggingface.co/KeyOpening8063587/MidjourneyZ/resolve/6d4a06298a02ca98ff3af6c3353a153a2ee43842/ZIT_Midjourney_Luneva_Cinematic_v1_r128.safetensors",
+    "sha256": "18401392af09dbd3229e8107152996f18c69f6f4bf8f4de9c4fcdfeec93adb21",
+    "size": 680326960
+  },
+  {
+    "id": "xianxia",
+    "name": "国风仙侠 · 古风光影",
+    "file": "xianxia.safetensors",
+    "scale": 0.7,
+    "trigger": "",
+    "hint": "偏古装人物和柔和光影。御剑、法术与仙境需要在画面描述里写明。",
+    "url": "https://huggingface.co/RunningHubAI/rh-realistic-ancient-style-of-light-and-shadow-lora/resolve/8c65c87568f02e9b6dd1ba76224b9c529dc628a4/%E5%85%89%E5%BD%B1%E5%8F%A4%E9%A3%8E.safetensors",
+    "sha256": "67be1ab93b55811846efca6de57e55e0bdcb665c8d1347b03742aa9ae7e619cf",
+    "size": 317580184
+  },
+  {
+    "id": "detail",
+    "name": "细节增强",
+    "file": "detail.safetensors",
+    "scale": 0.4,
+    "trigger": "",
+    "hint": "突出织物、毛发和器物纹理。画面过锐时降低强度。",
+    "url": "https://huggingface.co/styly-agents/z-image-detailer/resolve/2ab9b77bf87bb284c378ba1d1c432386e75decc9/z-image-detailer.safetensors",
+    "sha256": "d9ad99e6f53c32d48b30022f0d729f96c4b1ad6b47bb8bac1b569110b2c36350",
+    "size": 170127776
+  },
+  {
+    "id": "character",
+    "name": "角色一致性 · 三视图",
+    "file": "character.safetensors",
+    "scale": 0.9,
+    "trigger": "CharacterDesignIZT,,",
+    "hint": "建议选方图，左中右三栏分别画正面、侧面、背面。跨场景可配合角色参考图。",
+    "url": "https://huggingface.co/Alex995647/loras-z-image-turbo/resolve/077adba908b9f1848565ebf8f122c512824f9b6a/character-design-sheet-helper-3-perspectives-color-palette/CharacterDesign-IZT-V1.safetensors",
+    "sha256": "b316b482539187effba867514f0d9db279279d738fbae48be5928a4e558b76eb",
+    "size": 170127760
+  },
+  {
+    "id": "anime",
+    "name": "二次元 · Niji 插画",
+    "file": "anime.safetensors",
+    "scale": 0.8,
+    "trigger": "",
+    "hint": "适合动漫插画。写明线条粗细、色块层次与角色动作。",
+    "url": "https://huggingface.co/RunningHubAI/rh-niji-midjourney-aestheticz-image-turbo-lora/resolve/cbc815fd4877a23bf54b0c9dcc2916317d862b4d/MoriimeZ_modified.safetensors",
+    "sha256": "160412ada8e4bee76d4c3565103287edb52544cbe4f09263badeb1ad4d95d991",
+    "size": 170127785
+  },
+  {
+    "id": "photo",
+    "name": "写实摄影",
+    "file": "photo.safetensors",
+    "scale": 0.75,
+    "trigger": "",
+    "hint": "适合自然光、真实材质和人像摄影。写明光源和对焦位置。",
+    "url": "https://huggingface.co/youknownothing/v1-realism-v1-adapter-ZIT-lora/resolve/fd6d52d1199ad47f73c18db58339ad01ef766fa7/v1-realism.safetensors",
+    "sha256": "1fe0487cfe69b31f6d93ec1a1a6e49f75e9ff77adc8d845380ba7352a3931190",
+    "size": 170128272
+  },
+  {
+    "id": "pose",
+    "name": "特定姿势 · 弗拉明戈舞",
+    "file": "pose.safetensors",
+    "scale": 0.8,
+    "trigger": "pf_bailarinas",
+    "hint": "偏弗拉明戈舞姿和舞裙。写明手臂、重心与脚位，关节位置由模型生成。",
+    "url": "https://huggingface.co/jarod2212/PrimalFashion_Bailarinas/resolve/493e3ee45150bc81c1cab7d99c01b13f6eb7105f/PrmalFashion_Bailarias_000001200.safetensors",
+    "sha256": "9502d16071ac7e866eff9a1e9814f3cca6fdad76cb2ee134bd576d16b2283545",
+    "size": 42577808
+  }
+]

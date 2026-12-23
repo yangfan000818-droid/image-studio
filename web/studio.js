@@ -14,8 +14,23 @@ const feedback = el('#feedback')
 const progress = el('#progress')
 const gallery = el('#gallery')
 const clearDialog = el('#confirm-clear')
+const loraField = el('#lora')
+const loraScale = el('#lora-scale')
+const loraHint = el('#lora-hint')
+const canvas = el('#canvas')
+const canvasOverlay = el('#canvas-overlay')
+const canvasDial = el('#canvas-dial')
+const canvasProgress = el('#canvas-progress')
+const overlayPi = el('#overlay-pi')
+const overlayState = el('#overlay-state')
+const overlayStep = el('#overlay-step')
+const overlaySub = el('#overlay-sub')
+const overlayPrompt = el('#overlay-prompt')
+const piChip = el('#pi-chip')
 let clearing = false
 let historyRevision
+let knownHistory = new Set()
+let historyReady = false
 let selected
 let marked
 let seenJob
@@ -27,6 +42,8 @@ let sourceData
 let sourceLoading = false
 let sourceRevision = 0
 let serviceCapabilities
+let loras = []
+let loraSignature = ''
 const terminalStates = new Set(['done','error','cancelled'])
 
 function recordModel(record) {
@@ -42,6 +59,119 @@ function historyRecord(record) {
 }
 function modelName(record) {
   return recordModel(record) === 'z-image-turbo' ? 'Z-Image-Turbo' : 'Anima Turbo'
+}
+function formatScale(value) {
+  const number = Number(value)
+  return Number(number.toFixed(2)) === number ? number.toFixed(2) : String(number)
+}
+function setLoraScale(scale) {
+  // Pi can supply values between the slider's normal increments.
+  loraScale.min = String(Math.min(0.05, scale))
+  loraScale.step = Number.isInteger(scale * 20) ? '0.05' : 'any'
+  loraScale.value = String(scale)
+  syncRange(loraScale)
+}
+function syncRange(input) {
+  const min = Number(input.min), max = Number(input.max), value = Number(input.value)
+  const percent = max > min ? (value - min) / (max - min) * 100 : 0
+  input.style.setProperty('--fill', Math.min(100, Math.max(0, percent)) + '%')
+}
+function jobOrigin(job) {
+  return job?.client_id ? 'pi' : 'studio'
+}
+function formatElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds))
+  return total < 60 ? total + ' 秒' : Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0')
+}
+const stateLabels = {
+  queued: '排队中', unloading_model: '卸载已加载模型', waiting: '等待模型内存', waiting_model: '等待模型内存',
+  preparing: '准备参考图', loading: '加载模型', generating: '生成中', saving: '保存图片', stopping: '正在取消'
+}
+function updateCanvasJob(job, active, origin) {
+  const state = job?.state
+  const pi = origin === 'pi'
+  canvas.classList.toggle('is-generating', active)
+  canvas.classList.toggle('is-pi', active && pi)
+  canvasOverlay.hidden = canvasProgress.hidden = !active
+  piChip.hidden = !(active && pi)
+  if (!active) return
+  const step = job.progress_step ?? job.step
+  const steps = job.progress_steps ?? job.steps
+  const usable = state === 'generating' && Number.isFinite(step) && Number.isFinite(steps) && steps > 0
+  const ratio = usable ? Math.min(1, Math.max(0, step / steps)) : 0
+  overlayPi.hidden = !pi
+  overlayState.textContent = stateLabels[state] || '准备中'
+  overlayStep.hidden = !usable
+  overlayStep.textContent = usable ? step + ' / ' + steps : ''
+  canvasDial.classList.toggle('is-indeterminate', !usable)
+  if (usable) canvasDial.style.setProperty('--p', String(ratio * 100))
+  else canvasDial.style.removeProperty('--p')
+  canvasProgress.classList.toggle('is-indeterminate', !usable)
+  if (usable) canvasProgress.style.setProperty('--p', String(ratio))
+  else canvasProgress.style.removeProperty('--p')
+  const meta = []
+  if (job.mode === 'image-to-image') meta.push('图生图')
+  if (job.lora) {
+    const item = loras.find(lora => lora.id === job.lora)
+    meta.push('风格 ' + (item ? item.name : job.lora))
+  }
+  const elapsed = Number.isFinite(job.created) ? Date.now() / 1000 - job.created : 0
+  meta.push('已用 ' + formatElapsed(elapsed))
+  overlaySub.textContent = meta.join(' · ')
+  overlayPrompt.hidden = !pi || !job.prompt
+  overlayPrompt.textContent = pi && job.prompt ? '“' + job.prompt + '”' : ''
+}
+function loraDescription(record) {
+  if (!record.lora) return ''
+  const item = loras.find(lora => lora.id === record.lora)
+  const name = item ? item.name : record.lora
+  const scale = Number.isFinite(record.lora_scale) ? ' ' + formatScale(record.lora_scale) : ''
+  return '风格 ' + name + scale + (item && item.available ? '' : '（权重缺失）')
+}
+function currentLora() {
+  return loras.find(item => item.id === loraField.value)
+}
+function loraBlocked() {
+  return Boolean(loraField.value) && !currentLora()?.available
+}
+function updateLoraUI() {
+  const id = loraField.value
+  const item = currentLora()
+  el('.lora-strength').hidden = !id
+  el('#lora-scale-value').textContent = formatScale(loraScale.value)
+  loraHint.hidden = !id
+  if (!id) loraHint.textContent = ''
+  else if (!item?.available) loraHint.textContent = '「' + (item?.name || id) + '」权重缺失，请安装权重或改选其他风格。'
+  else {
+    const hint = item.hint || '已选择该画面风格。'
+    loraHint.textContent = item.trigger ? hint + ' 生成时会自动补上触发词。' : hint
+  }
+  updateControls()
+}
+function syncLoras(value) {
+  const items = Array.isArray(value) ? value.filter(item =>
+    item && typeof item.id === 'string' && typeof item.name === 'string' &&
+    Number.isFinite(item.scale) && typeof item.available === 'boolean'
+  ).map(item => ({
+    id: item.id, name: item.name, scale: item.scale,
+    trigger: typeof item.trigger === 'string' ? item.trigger : '',
+    hint: typeof item.hint === 'string' ? item.hint : '',
+    available: item.available
+  })) : []
+  const signature = JSON.stringify(items)
+  if (signature === loraSignature) return
+  const selectedLora = loraField.value
+  loraSignature = signature
+  loras = items
+  const options = [new Option('原始模型（不使用 LoRA）', '')]
+  for (const item of items) options.push(new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id))
+  if (selectedLora && !items.some(item => item.id === selectedLora)) {
+    options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
+  }
+  loraField.replaceChildren(...options)
+  loraField.value = [...loraField.options].some(option => option.value === selectedLora) ? selectedLora : ''
+  updateLoraUI()
+  if (selected) show(selected)
 }
 function chooseRatio(ratio, index = 1) {
   for (const button of ratios) button.setAttribute('aria-pressed', String(button.dataset.ratio === ratio))
@@ -82,7 +212,23 @@ function restore(record) {
   const strength = Number.isFinite(record.image_strength) ? record.image_strength : 0.75
   el('#image-strength').value = String(strength)
   el('#strength-value').textContent = String(strength)
-  feedback.textContent = record.mode === 'image-to-image' ? '历史源图已清理，请重新选择参考图。' : ''
+  syncRange(el('#image-strength'))
+  const messages = []
+  if (record.mode === 'image-to-image') messages.push('历史源图已清理，请重新选择参考图。')
+  const loraId = typeof record.lora === 'string' ? record.lora : ''
+  if (loraId) {
+    if (![...loraField.options].some(option => option.value === loraId)) {
+      loraField.add(new Option(loraId + '（权重缺失）', loraId))
+    }
+    loraField.value = loraId
+    const item = loras.find(lora => lora.id === loraId)
+    const scale = Number.isFinite(record.lora_scale) ? record.lora_scale : (item?.scale ?? 0.6)
+    setLoraScale(scale)
+  } else {
+    loraField.value = ''
+  }
+  feedback.textContent = messages.join(' ')
+  updateLoraUI()
 }
 function show(record) {
   selected = record
@@ -90,6 +236,7 @@ function show(record) {
     el('#lightbox').close()
     el('#lightbox img').removeAttribute('src')
     el('#hero').removeAttribute('src')
+    el('#hero').classList.remove('reveal')
     el('#hero').alt = '生成图片预览'
     el('#download').removeAttribute('href')
     el('#caption').textContent = el('#info').textContent = ''
@@ -98,15 +245,22 @@ function show(record) {
     return
   }
   const src = '/images/' + record.id + '/image.png'
-  el('#hero').src = src
-  el('#hero').alt = modelName(record) + ' 生成的图片'
+  const hero = el('#hero')
+  const changed = hero.getAttribute('src') !== src
+  hero.src = src
+  hero.alt = modelName(record) + ' 生成的图片'
   el('#empty').hidden = true
   el('.picture').hidden = el('.tools').hidden = false
   el('#reuse').hidden = recordModel(record) !== 'z-image-turbo'
   el('#download').href = src
   el('#download').download = recordModel(record) + '-' + record.id + '.png'
   el('#caption').textContent = modelName(record) + ' · ' + record.width + ' × ' + record.height
-  el('#info').textContent = [record.steps + ' 步', '种子 ' + record.seed, record.seconds.toFixed(1) + ' 秒'].join(' · ')
+  el('#info').textContent = [record.steps + ' 步', '种子 ' + record.seed, record.seconds.toFixed(1) + ' 秒', loraDescription(record), record.client_id ? 'Pi 调用' : ''].filter(Boolean).join(' · ')
+  if (changed) {
+    hero.classList.remove('reveal')
+    void hero.offsetWidth
+    hero.classList.add('reveal')
+  }
   for (const button of gallery.children) button.setAttribute('aria-current', String(button.dataset.id === record.id))
 }
 async function api(path, body) {
@@ -128,17 +282,29 @@ async function refreshHistory(newest, revision = jobRevision) {
   gallery.replaceChildren()
   for (const record of records) {
     Object.assign(record, historyRecord(record))
+    const fresh = historyReady && !knownHistory.has(record.id)
+    knownHistory.add(record.id)
     const button = document.createElement('button')
     button.type = 'button'
     button.dataset.id = record.id
+    if (fresh) button.classList.add('is-new')
     const created = new Date(record.created * 1000)
     button.title = modelName(record) + ' · ' + created.toLocaleString()
     if (recordModel(record) === 'z-image-turbo') button.title += ' · ' + record.prompt
+    const lora = loraDescription(record)
+    if (lora) button.title += ' · ' + lora
+    if (record.client_id) button.title += ' · Pi 调用'
     const image = new Image()
     image.alt = ''
     image.loading = 'lazy'
     image.src = '/images/' + record.id + '/thumb.jpg'
     button.append(image, created.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit'}))
+    if (record.client_id) {
+      const tag = document.createElement('span')
+      tag.className = 'pi-tag'
+      tag.textContent = 'Pi'
+      button.append(tag)
+    }
     button.setAttribute('aria-label', modelName(record) + ' · ' + created.toLocaleString())
     button.onclick = () => {
       show(record)
@@ -152,17 +318,19 @@ async function refreshHistory(newest, revision = jobRevision) {
   const record = records.find(item => item.id === newest) || records.find(item => !item.realism) || records[0]
   show(record)
   loaded = true
+  historyReady = true
   updateControls()
 }
 function updateControls() {
   const blocked = busy || submitting || clearing || sourceLoading
-  el('#create').disabled = blocked
+  el('#create').disabled = blocked || loraBlocked()
   el('#reuse').disabled = blocked
   promptField.readOnly = el('#clear').disabled = busy
   updateSelection()
 }
 function updateSelection() {
   const count = marked?.size || 0
+  document.body.classList.toggle('selecting', Boolean(marked))
   el('#select-history').disabled = clearing || !gallery.childElementCount
   el('#select-history').textContent = marked ? '取消' : '选择'
   el('#history-actions').hidden = !marked
@@ -178,24 +346,27 @@ function updateSelection() {
 }
 function displayJob(job) {
   const state = job?.state
+  const origin = jobOrigin(job)
   busy = Boolean(job) && !terminalStates.has(state)
   updateControls()
   el('#create').hidden = busy
   el('#cancel').hidden = !busy
   el('#cancel').disabled = state === 'stopping'
   progress.hidden = !busy
+  updateCanvasJob(job, busy, origin)
   if (!job) return
   const step = job.progress_step ?? job.step
   const steps = job.progress_steps ?? job.steps
   progress.max = steps
   if (step !== undefined && step !== null) progress.value = step
   else progress.removeAttribute('value')
-  feedback.textContent = {
+  const message = {
     queued:'准备生成…', unloading_model:'正在卸载已加载模型…', waiting:'等待模型释放内存…', waiting_model:'等待 oMLX 释放模型内存…',
     preparing:'正在准备参考图…', loading:'正在加载本地模型…', generating:'生成中 · ' + step + ' / ' + steps + ' 步',
-    saving:'正在保存图片…', stopping:'正在取消…', cancelled:'已取消生成', error:job.message
+    saving:'正在保存图片…', stopping:'正在取消…', cancelled: origin === 'pi' ? 'Pi 任务已取消。' : '已取消生成', error:job.message
   }[state] || ''
-  if (state === 'done') feedback.textContent = job.mode === 'image-to-image' ? '图生图已完成。' : '图片已生成。'
+  feedback.textContent = origin === 'pi' && state !== 'cancelled' && message ? 'Pi 调用 · ' + message : message
+  if (state === 'done') feedback.textContent = origin === 'pi' ? 'Pi 调用完成。' : job.mode === 'image-to-image' ? '图生图已完成。' : '图片已生成。'
 }
 async function poll() {
   const revision = jobRevision
@@ -205,6 +376,7 @@ async function poll() {
     if (revision !== jobRevision) return
     const job = status.job
     serviceCapabilities = status.capabilities || {}
+    syncLoras(status.loras)
     el('.system').classList.add('online')
     el('#connection').textContent = '本机已连接'
     el('.chip').textContent = 'MLX · ' + status.precision
@@ -234,6 +406,21 @@ function hasPrompt() {
 form.onsubmit = async event => {
   event.preventDefault()
   if (busy || submitting || clearing || sourceLoading || !hasPrompt()) return
+  const loraId = loraField.value
+  let loraPayload
+  if (loraId) {
+    const item = currentLora()
+    if (!item || !item.available) {
+      feedback.textContent = '所选风格权重缺失，请安装权重或改选其他风格。'
+      return
+    }
+    const scale = Number(loraScale.value)
+    if (!Number.isFinite(scale) || scale <= 0 || scale > 1.5) {
+      feedback.textContent = '画面风格强度需大于 0 且不超过 1.5。'
+      return
+    }
+    loraPayload = {lora: loraId, lora_scale: scale}
+  }
   const [width,height] = sizeField.value.split('x').map(Number)
   submitting = true
   jobRevision++
@@ -252,6 +439,7 @@ form.onsubmit = async event => {
     }
     /** @type {Record<string, unknown>} */
     const requestBody = payload
+    if (loraPayload) Object.assign(requestBody, loraPayload)
     if (sourceData) {
       requestBody.image_data = sourceData
       requestBody.image_strength = Number(el('#image-strength').value)
@@ -313,7 +501,18 @@ el('#clear-source').onclick = () => {
   clearSourceInput()
   updateControls()
 }
-el('#image-strength').oninput = event => { el('#strength-value').textContent = event.target.value }
+el('#image-strength').oninput = event => { el('#strength-value').textContent = event.target.value; syncRange(event.target) }
+loraField.onchange = () => {
+  const item = currentLora()
+  if (item) setLoraScale(item.scale)
+  if (!busy && !submitting) feedback.textContent = ''
+  updateLoraUI()
+}
+loraScale.oninput = () => {
+  if (loraScale.step === 'any') setLoraScale(Math.max(0.05, Math.round(loraScale.valueAsNumber * 20) / 20))
+  el('#lora-scale-value').textContent = formatScale(loraScale.value)
+  syncRange(loraScale)
+}
 el('#cancel').onclick = async () => {
   const id = seenJob
   jobRevision++
@@ -373,4 +572,6 @@ el('#zoom').onclick = el('.picture').onclick = () => {
 }
 el('#lightbox').onclick = () => el('#lightbox').close()
 chooseRatio('3:4')
+syncRange(el('#image-strength'))
+syncRange(loraScale)
 poll()

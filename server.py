@@ -1,9 +1,11 @@
 import asyncio
 import base64
 import fcntl
+import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -22,9 +24,10 @@ from typing import Literal
 import httpx
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -48,12 +51,19 @@ CLIENT_CANCEL_TTL = 30
 MAX_PENDING_CANCELLATIONS = 256
 TERMINAL_JOB_TTL = 600
 MAX_TERMINAL_JOBS = 256
+LORA_IDS = ('mj', 'xianxia', 'detail', 'character', 'anime', 'photo', 'pose')
+LORA_DIR = ROOT / 'models' / 'loras'
+LORA_MANIFEST = ROOT / 'script' / 'loras.json'
+LORA_MAX_SCALE = 1.5
+PROMPT_LIMIT = 3000
+LORA_SHA256_PATTERN = re.compile(r'[0-9a-f]{64}')
+_LORA_HASH_CACHE = {}
 
 
 class Prompt(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
     model: Literal['z-image-turbo'] = DEFAULT_MODEL
-    prompt: str = Field(min_length=1, max_length=3000)
+    prompt: str = Field(min_length=1, max_length=PROMPT_LIMIT)
 
 
 class Settings(Prompt):
@@ -65,10 +75,230 @@ class Settings(Prompt):
     image_strength: float = Field(default=0.75, ge=0, le=1)
     client_id: str | None = Field(default=None, min_length=16, max_length=64,
                                   pattern=r'^[0-9a-fA-F-]+$')
+    lora: str | None = Field(default=None, max_length=64)
+    lora_scale: float | None = Field(default=None, ge=0, le=LORA_MAX_SCALE, allow_inf_nan=False)
 
 
 class ClearHistory(BaseModel):
     ids: list[str] = Field(min_length=1)
+
+
+class LoraError(RuntimeError):
+    def __init__(self, message, status=422):
+        super().__init__(message)
+        self.status = status
+
+
+def load_lora_manifest():
+    try:
+        raw = LORA_MANIFEST.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError) as exc:
+        logging.warning('Cannot read LoRA manifest: %s', exc)
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError as exc:
+        logging.warning('Invalid LoRA manifest: %s', exc)
+        return {}
+    if not isinstance(data, list):
+        logging.warning('Invalid LoRA manifest: expected a JSON array')
+        return {}
+    expected = {'id', 'name', 'file', 'scale', 'trigger', 'hint', 'url', 'sha256', 'size'}
+    entries = {}
+    for item in data:
+        if not isinstance(item, dict) or set(item) != expected:
+            logging.warning('Skipping malformed LoRA manifest entry')
+            continue
+        ident = item['id']
+        if ident not in LORA_IDS or ident in entries:
+            logging.warning('Skipping unknown or duplicate LoRA id: %r', ident)
+            continue
+        name, file = item['name'], item['file']
+        trigger, hint, url = item['trigger'], item['hint'], item['url']
+        scale, sha256, size = item['scale'], item['sha256'], item['size']
+        if (not isinstance(name, str) or not name.strip() or len(name) > 200
+                or not isinstance(file, str) or file != f'{ident}.safetensors'
+                or not isinstance(trigger, str) or len(trigger.strip()) > PROMPT_LIMIT
+                or not isinstance(hint, str) or len(hint) > 2000
+                or not isinstance(url, str) or len(url) > 2048
+                or type(scale) not in (int, float)
+                or not (0 < scale <= LORA_MAX_SCALE)
+                or not isinstance(sha256, str) or not LORA_SHA256_PATTERN.fullmatch(sha256)
+                or type(size) is not int or size <= 0):
+            logging.warning('Skipping invalid LoRA manifest entry for %r', ident)
+            continue
+        entries[ident] = {
+            'id': ident, 'name': name.strip(), 'file': file, 'scale': float(scale),
+            'trigger': trigger.strip(), 'hint': hint.strip(), 'url': url,
+            'sha256': sha256, 'size': size,
+        }
+    return {ident: entries[ident] for ident in LORA_IDS if ident in entries}
+
+
+def lora_file_stat(entry):
+    for directory in (LORA_DIR.parent, LORA_DIR):
+        try:
+            if stat.S_ISLNK(directory.lstat().st_mode):
+                raise LoraError(f'LoRA 权重不可用：{entry["name"]} 路径包含符号链接', 409)
+        except FileNotFoundError:
+            raise LoraError(f'LoRA 权重不可用：{entry["name"]} 未安装', 409) from None
+        except OSError as exc:
+            raise LoraError(f'LoRA 权重不可用：{entry["name"]} 无法读取', 409) from exc
+    path = LORA_DIR / entry['file']
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise LoraError(f'LoRA 权重不可用：{entry["name"]} 未安装', 409) from None
+    except OSError as exc:
+        raise LoraError(f'LoRA 权重不可用：{entry["name"]} 无法读取', 409) from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISREG(info.st_mode):
+        raise LoraError(f'LoRA 权重不可用：{entry["name"]} 不是普通本地文件', 409)
+    try:
+        resolved = path.resolve(strict=True)
+        if resolved.parent != LORA_DIR.resolve(strict=True):
+            raise LoraError(f'LoRA 权重不可用：{entry["name"]} 路径异常', 409)
+    except OSError as exc:
+        raise LoraError(f'LoRA 权重不可用：{entry["name"]} 无法读取', 409) from exc
+    return resolved, info
+
+
+def lora_available(entry):
+    # Status polling only stats the file; SHA-256 is verified asynchronously before generation.
+    try:
+        _, info = lora_file_stat(entry)
+    except LoraError:
+        return False
+    return info.st_size == entry['size']
+
+
+def lora_status_entries():
+    return [
+        {
+            'id': entry['id'], 'name': entry['name'], 'scale': entry['scale'],
+            'trigger': entry['trigger'], 'hint': entry['hint'],
+            'available': lora_available(entry),
+        }
+        for entry in load_lora_manifest().values()
+    ]
+
+
+def _sha256_file(path, expected_size):
+    digest = hashlib.sha256()
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != expected_size:
+            raise LoraError('LoRA 权重大小与清单不符', 409)
+        while chunk := os.read(descriptor, 1024 * 1024):
+            digest.update(chunk)
+    finally:
+        os.close(descriptor)
+    return digest.hexdigest()
+
+
+async def verify_lora(entry):
+    path, info = lora_file_stat(entry)
+    if info.st_size != entry['size']:
+        raise LoraError(f'LoRA 权重大小与清单不符：{entry["name"]}', 409)
+    signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    cached = _LORA_HASH_CACHE.get(str(path))
+    if cached and cached[0] == signature and cached[1] == entry['sha256']:
+        return path
+    try:
+        digest = await asyncio.to_thread(_sha256_file, path, entry['size'])
+    except LoraError as exc:
+        raise LoraError(f'{exc}：{entry["name"]}', exc.status) from exc
+    except OSError as exc:
+        raise LoraError(f'LoRA 权重不可用：{entry["name"]} 读取失败', 409) from exc
+    _, after = lora_file_stat(entry)
+    if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+            != signature):
+        raise LoraError(f'LoRA 权重在校验时发生变化：{entry["name"]}', 409)
+    if digest != entry['sha256']:
+        _LORA_HASH_CACHE.pop(str(path), None)
+        raise LoraError(f'LoRA 权重 SHA-256 与清单不符：{entry["name"]}', 409)
+    _LORA_HASH_CACHE[str(path)] = (signature, digest)
+    return path
+
+
+def lora_entry(ident):
+    entry = load_lora_manifest().get(ident)
+    if entry is None:
+        if not LORA_MANIFEST.is_file():
+            raise LoraError('尚未配置 LoRA 清单，无法使用画面风格', 422)
+        raise LoraError(f'未知或未注册的 LoRA：{ident}', 422)
+    return entry
+
+
+async def prepare_lora_request(lora, lora_scale, prompt):
+    if lora is None:
+        if lora_scale is not None:
+            raise LoraError('指定 lora_scale 时必须同时指定 lora', 422)
+        return {}
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', lora):
+        raise LoraError('LoRA 必须使用已注册的 ID，不能填写本地路径或 URL', 422)
+    entry = lora_entry(lora)
+    scale = entry['scale'] if lora_scale is None else float(lora_scale)
+    if not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE):
+        raise LoraError('LoRA 强度必须大于 0 且不超过 1.5', 422)
+    effective = prompt
+    if entry['trigger'] and entry['trigger'] not in prompt:
+        effective = f'{entry["trigger"]} {prompt}'
+        if len(effective) > PROMPT_LIMIT:
+            raise LoraError('添加 LoRA 触发词后提示词超过 3000 字符，请缩短提示词', 422)
+    await verify_lora(entry)
+    fields = {'lora': entry['id'], 'lora_scale': scale}
+    if effective != prompt:
+        fields['effective_prompt'] = effective
+    return fields
+
+
+def snapshot_lora(entry, folder):
+    source, _ = lora_file_stat(entry)
+    snapshot = folder / entry['file']
+    try:
+        # macOS clones the file on APFS. Verify the private copy mflux will actually read.
+        subprocess.run(['/bin/cp', '-cP', source, snapshot], check=True, timeout=30)
+        if _sha256_file(snapshot, entry['size']) != entry['sha256']:
+            raise LoraError(f'LoRA 权重 SHA-256 与清单不符：{entry["name"]}', 409)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise LoraError(f'无法创建 LoRA 权重快照：{entry["name"]}', 409) from exc
+    return snapshot
+
+
+async def prepare_lora_job(job, folder):
+    if 'lora' not in job:
+        if 'lora_scale' in job:
+            raise LoraError('任务缺少 lora 但带有 lora_scale', 409)
+        return None
+    entry = lora_entry(job['lora'])
+    scale = job.get('lora_scale')
+    if (isinstance(scale, bool) or not isinstance(scale, (int, float))
+            or not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE)):
+        raise LoraError('任务中的 LoRA 强度无效', 409)
+    effective = job.get('effective_prompt', job['prompt'])
+    if not isinstance(effective, str) or not (1 <= len(effective) <= PROMPT_LIMIT):
+        raise LoraError('任务中的实际提示词无效', 409)
+    task = asyncio.create_task(asyncio.to_thread(snapshot_lora, entry, folder))
+    path, cancelled = await await_task_with_cancel(task)
+    if cancelled:
+        raise asyncio.CancelledError
+    return path, float(scale), effective
+
+
+def build_render_args(job, folder, cli, weights, lora_path=None, lora_scale=None):
+    args = [str(cli), '--model', str(weights), '--base-model', job['model'],
+            '--low-ram', '--no-exif', '--prompt', '-', '--output', str(folder / 'image.png')]
+    if lora_path is not None:
+        # Apply the low-rank matrices at runtime instead of merging a second set of dense weights.
+        args.extend(['--lora', str(lora_path), str(lora_scale), '--no-bake-lora'])
+    if job.get('mode') == 'image-to-image':
+        args.extend(['--image', str(folder / 'source.png'), str(job['image_strength'])])
+    for name in ('seed', 'width', 'height', 'steps'):
+        args.extend(['--' + name, str(job[name])])
+    return args
 
 
 def omlx_client(timeout):
@@ -407,12 +637,9 @@ async def render(job, folder, lock):
     model_id = job['model']
     cli = Path(sys.executable).parent / MODEL['cli']
     weights = ROOT / 'models' / f"{model_id}-mflux-{MODEL['precision'].lower()}"
-    args = [str(cli), '--model', str(weights), '--base-model', model_id,
-            '--low-ram', '--no-exif', '--prompt', '-', '--output', str(folder / 'image.png')]
-    if job.get('mode') == 'image-to-image':
-        args.extend(['--image', str(folder / 'source.png'), str(job['image_strength'])])
-    for name in ('seed', 'width', 'height', 'steps'):
-        args.extend(['--' + name, str(job[name])])
+    lora = await prepare_lora_job(job, folder)
+    lora_path, lora_scale, prompt = lora if lora else (None, None, job['prompt'])
+    args = build_render_args(job, folder, cli, weights, lora_path, lora_scale)
     env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
                HF_HUB_DISABLE_TELEMETRY='1', PYTHONUNBUFFERED='1', PYTHONUTF8='1')
     start = time.monotonic()
@@ -427,7 +654,7 @@ async def render(job, folder, lock):
     try:
         if spawn_cancelled:
             raise asyncio.CancelledError
-        proc.stdin.write(job['prompt'].encode())
+        proc.stdin.write(prompt.encode())
         await proc.stdin.drain()
         proc.stdin.close()
         while chunk := await proc.stdout.read(2048):
@@ -459,6 +686,8 @@ async def render(job, folder, lock):
     job['peak_gb'] = float(memory[1]) if memory else None
     if completed:
         job['step'] = job['steps']
+    if lora_path is not None:
+        lora_path.unlink()
 
 
 async def wait_for_process_group(process_group, timeout):
@@ -541,6 +770,10 @@ async def generate(job, source_data=None):
     except AdmissionUnavailable:
         job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
         remember_terminal_job(job)
+    except LoraError as exc:
+        logging.error('LoRA preparation failed: %s', exc)
+        job.update(state='error', message=str(exc))
+        remember_terminal_job(job)
     except Exception:
         logging.exception('Image generation failed')
         job.update(state='error', message='无法安全取得模型内存，或生图失败。请检查 oMLX 状态和运行日志。')
@@ -559,6 +792,7 @@ async def lifespan(app):
         except Exception:
             logging.exception('Will retry restoring the oMLX idle timeout before generation')
     app.state.worker = None
+    app.state.submission = None
     app.state.clearing = False
     app.state.history_revision = 0
     app.state.job = None
@@ -574,6 +808,13 @@ async def lifespan(app):
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # Raw inputs may include non-JSON floats (e.g. 1e309) or an entire uploaded image.
+    errors = [{key: error[key] for key in ('loc', 'type', 'msg')} for error in exc.errors()]
+    return JSONResponse(status_code=422, content={'detail': errors})
 
 
 class RequestBodyLimitMiddleware:
@@ -646,6 +887,7 @@ async def status():
             'job': app.state.job,
             'default_model': DEFAULT_MODEL, 'history_revision': app.state.history_revision,
             'models': {DEFAULT_MODEL: MODEL},
+            'loras': lora_status_entries(),
             'capabilities': {'image_to_image': True, 'client_cancellation': True, 'history_revision': True}}
 
 
@@ -669,7 +911,7 @@ async def job_status(image_id: str):
 def require_idle():
     if app.state.clearing:
         raise HTTPException(409, '正在清除历史')
-    if app.state.worker and not app.state.worker.done():
+    if app.state.submission or (app.state.worker and not app.state.worker.done()):
         raise HTTPException(409, '已有生成任务正在运行')
 
 
@@ -732,16 +974,29 @@ async def start(settings: Settings):
     image_id = time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(4)
     if settings.image_data is not None and len(settings.image_data) > ((MAX_SOURCE_BYTES + 2) // 3) * 4 + 64:
         raise HTTPException(413, '源图文件超过 12 MiB')
-    source_data = settings.image_data
-    job = dict(id=image_id, state='queued', step=0, created=int(time.time()),
-               **settings.model_dump(exclude={'image_data'}))
+    # Keep in-flight cancellation distinct from the expiring pre-arrival markers.
     async with app.state.control_lock:
         purge_pending_cancellations()
         if settings.client_id and app.state.pending_cancellations.pop(settings.client_id, None) is not None:
             raise HTTPException(409, '任务已取消')
         require_idle()
-        app.state.job = job
-        app.state.worker = asyncio.create_task(generate(job, source_data))
+        submission = {'client_id': settings.client_id, 'cancelled': False}
+        app.state.submission = submission
+    try:
+        lora_fields = await prepare_lora_request(settings.lora, settings.lora_scale, settings.prompt)
+    except LoraError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    finally:
+        app.state.submission = None
+    # No await between releasing the reservation and publishing the worker.
+    if submission['cancelled']:
+        raise HTTPException(409, '任务已取消')
+    source_data = settings.image_data
+    job = dict(id=image_id, state='queued', step=0, created=int(time.time()),
+               **settings.model_dump(exclude={'image_data', 'lora', 'lora_scale'}),
+               **lora_fields)
+    app.state.job = job
+    app.state.worker = asyncio.create_task(generate(job, source_data))
     return job
 
 
@@ -768,6 +1023,10 @@ async def cancel_by_client(client_id: str):
         raise HTTPException(404)
     async with app.state.control_lock:
         purge_pending_cancellations()
+        submission = app.state.submission
+        if submission and submission['client_id'] == client_id:
+            submission['cancelled'] = True
+            return {'client_id': client_id, 'state': 'cancelled'}
         job = app.state.job
         worker = app.state.worker
         if not job or job.get('client_id') != client_id or not worker or worker.done():
@@ -837,14 +1096,70 @@ async def clear_history(request: ClearHistory):
         app.state.clearing = False
 
 
-@app.get('/images/{image_id}/{filename}')
-def image_file(image_id: str, filename: str):
+def image_path(image_id, filename):
     if not ID_PATTERN.fullmatch(image_id) or filename not in ('image.png', 'thumb.jpg'):
         raise HTTPException(404)
     path = OUTPUT / image_id / filename
     if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
         raise HTTPException(404)
-    return FileResponse(path)
+    return path
+
+
+@app.get('/images/{image_id}/{filename}')
+def image_file(image_id: str, filename: str):
+    return FileResponse(image_path(image_id, filename))
+
+
+# Overlap nearby hues deliberately. These are absence checks for vivid colors,
+# not object detection or an exclusive partition of the palette.
+HUE_BANDS = {
+    '红': (243, 13), '橙': (10, 29), '金': (13, 40), '黄': (28, 49),
+    '绿': (46, 120), '青': (113, 145), '蓝': (126, 181), '紫': (177, 220),
+    '粉': (218, 10),
+}
+
+
+def color_coverage(image):
+    hue, saturation, value = image.convert('RGB').convert('HSV').split()
+    mask = ImageChops.multiply(
+        saturation.point(lambda s: 255 if s >= 36 else 0),
+        value.point(lambda v: 255 if v >= 64 else 0),
+    )
+    histogram = hue.histogram(mask)
+    pixels = image.width * image.height
+    coverage = {}
+    for color, (low, high) in HUE_BANDS.items():
+        if color == '粉':
+            # Pink shares its hue with red. Exclude dark or fully saturated reds.
+            pink = ImageChops.multiply(
+                saturation.point(lambda s: 255 if 25 <= s <= 200 else 0),
+                value.point(lambda v: 255 if v >= 145 else 0),
+            )
+            counts = hue.histogram(pink)
+        else:
+            counts = histogram
+        if low > high:
+            count = sum(counts[low:]) + sum(counts[:high + 1])
+        else:
+            count = sum(counts[low:high + 1])
+        coverage[color] = round(100 * count / pixels, 3)
+    return coverage
+
+
+@app.get('/api/jobs/{image_id}/colors')
+def image_colors(image_id: str, left: int = 0, top: int = 0, right: int = 100, bottom: int = 100):
+    if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
+        raise HTTPException(422, '复核区域必须是 0 到 100 之间的左、上、右、下边界')
+    path = image_path(image_id, 'image.png')
+    try:
+        with Image.open(path) as image:
+            if image.width * image.height > 1024 * 1536:
+                raise HTTPException(413, '复核图片过大')
+            box = (image.width * left // 100, image.height * top // 100,
+                   (image.width * right + 99) // 100, (image.height * bottom + 99) // 100)
+            return {'id': image_id, 'coverage': color_coverage(image.crop(box))}
+    except FileNotFoundError:
+        raise HTTPException(404) from None
 
 
 app.mount('/', StaticFiles(directory=ROOT / 'web', html=True))
