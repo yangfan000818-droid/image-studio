@@ -31,6 +31,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(mock.patch.object(server, 'ROOT', self.root))
         self.enterContext(mock.patch.object(server, 'LORA_DIR', self.lora_dir))
         self.enterContext(mock.patch.object(server, 'LORA_MANIFEST', self.manifest))
+        self.enterContext(mock.patch.object(server, 'LORA_IDS', ('mj', 'xianxia', 'detail', 'character', 'anime')))
         self.enterContext(mock.patch.object(server, 'OUTPUT', self.output))
         server._LORA_HASH_CACHE.clear()
         self.addCleanup(server._LORA_HASH_CACHE.clear)
@@ -118,7 +119,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         extra_key = {**self.make_entry('xianxia'), 'extra': True}
         wrong_file = self.make_entry('detail', file='other.safetensors')
         uppercase_sha = self.make_entry('anime', sha256='A' * 64)
-        bad_scale = self.make_entry('photo', scale=2)
+        bad_scale = self.make_entry('character', scale=2)
         self.write_manifest([good, bad_id, extra_key, wrong_file, uppercase_sha, bad_scale])
 
         result = await server.status()

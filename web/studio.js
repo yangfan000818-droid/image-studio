@@ -17,6 +17,10 @@ const clearDialog = el('#confirm-clear')
 const loraField = el('#lora')
 const loraScale = el('#lora-scale')
 const loraHint = el('#lora-hint')
+const loraGroups = [
+  ['国风与动漫', ['xianxia', 'ink-style', 'anime', 'lyara']],
+  ['创作辅助', ['detail', 'character']]
+]
 const canvas = el('#canvas')
 const canvasOverlay = el('#canvas-overlay')
 const canvasDial = el('#canvas-dial')
@@ -167,7 +171,23 @@ function syncLoras(value) {
   loraSignature = signature
   loras = items
   const options = [new Option('原始模型（不使用 LoRA）', '')]
-  for (const item of items) options.push(new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id))
+  const remaining = new Map()
+  for (const item of items) {
+    const label = item.name + (item.available ? '' : '（权重缺失）')
+    remaining.set(item.id, new Option(label, item.id))
+  }
+  for (const [label, ids] of loraGroups) {
+    const group = document.createElement('optgroup')
+    group.label = label
+    for (const id of ids) {
+      if (!remaining.has(id)) continue
+      group.append(remaining.get(id))
+      remaining.delete(id)
+    }
+    if (group.childElementCount) options.push(group)
+  }
+  // Keep newly installed styles selectable before they have a display group.
+  options.push(...remaining.values())
   if (selectedLora && !items.some(item => item.id === selectedLora)) {
     options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
   }

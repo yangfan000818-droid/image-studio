@@ -1,16 +1,5 @@
 [
   {
-    "id": "mj",
-    "name": "MJ · 电影感",
-    "file": "mj.safetensors",
-    "scale": 0.65,
-    "trigger": "",
-    "hint": "适合电影构图与戏剧光影。写清主光方向、景别和色调。",
-    "url": "https://huggingface.co/KeyOpening8063587/MidjourneyZ/resolve/6d4a06298a02ca98ff3af6c3353a153a2ee43842/ZIT_Midjourney_Luneva_Cinematic_v1_r128.safetensors",
-    "sha256": "18401392af09dbd3229e8107152996f18c69f6f4bf8f4de9c4fcdfeec93adb21",
-    "size": 680326960
-  },
-  {
     "id": "xianxia",
     "name": "国风仙侠 · 古风光影",
     "file": "xianxia.safetensors",
@@ -45,7 +34,7 @@
   },
   {
     "id": "anime",
-    "name": "二次元 · Niji 插画",
+    "name": "唯美动漫插画",
     "file": "anime.safetensors",
     "scale": 0.8,
     "trigger": "",
@@ -55,14 +44,25 @@
     "size": 170127785
   },
   {
-    "id": "photo",
-    "name": "写实摄影",
-    "file": "photo.safetensors",
-    "scale": 0.75,
-    "trigger": "",
-    "hint": "适合自然光、真实材质和人像摄影。写明光源和对焦位置。",
-    "url": "https://huggingface.co/youknownothing/v1-realism-v1-adapter-ZIT-lora/resolve/fd6d52d1199ad47f73c18db58339ad01ef766fa7/v1-realism.safetensors",
-    "sha256": "1fe0487cfe69b31f6d93ec1a1a6e49f75e9ff77adc8d845380ba7352a3931190",
-    "size": 170128272
+    "id": "lyara",
+    "name": "动漫人物",
+    "file": "lyara.safetensors",
+    "scale": 0.8,
+    "trigger": "lyara",
+    "hint": "适合风格化动漫人物。写清发型、表情、服装和视线方向。",
+    "url": "https://huggingface.co/mehranpng/lyara-lora/resolve/907c4a22595e164c05130d91f49e9fe1b05215b2/lyara-lora.safetensors",
+    "sha256": "97de95c20aeb58b2a4e9e78f6eea6228fa5f14bac8db794c9f9f0dae28382f13",
+    "size": 170128216
+  },
+  {
+    "id": "ink-style",
+    "name": "写意水墨",
+    "file": "ink-style.safetensors",
+    "scale": 0.9,
+    "trigger": "水墨风",
+    "hint": "适合写意水墨山水、人物与夸张笔触。写清浓淡干湿、飞白和纸白留白，默认强度 0.9。",
+    "url": "https://huggingface.co/Alex995647/loras-z-image-turbo/resolve/077adba908b9f1848565ebf8f122c512824f9b6a/zyd232-s-ink-style/zyd232_InkStyle_Z-Image_v1.2.safetensors",
+    "sha256": "b61cec2bbf104ecae328b0293fea329cdb9807df3fd6fe82f1fcb6ff3e4bcfd5",
+    "size": 21319264
   }
 ]
