@@ -73,7 +73,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         state.worker = None
         state.clearing = False
 
-        async def fake_generate(job, source_data=None):
+        async def fake_generate(job, source_data=None, retry=None):
             return None
 
         with mock.patch.object(server, 'generate', new=fake_generate):

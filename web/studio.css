@@ -86,6 +86,8 @@ select { padding: 9px 10px }
 .seed button:hover { color: var(--accent); background: transparent; transform: rotate(90deg) }
 .seed button:active { transform: rotate(180deg) scale(.92) }
 .actions { margin-top: auto; padding-top: 15px }
+.vision-option { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; font-size: 13px; cursor: pointer }
+#review { accent-color: var(--accent); margin: 0 }
 .actions button { width: 100%; font-weight: 600; height: 47px; font-size: 15px }
 .primary { position: relative; overflow: hidden; isolation: isolate; background: linear-gradient(180deg, #e4fabd, var(--accent) 55%, #c9e894); color: #1a2210; border: none; box-shadow: 0 10px 26px -16px rgba(216, 244, 163, .7), inset 0 1px 0 rgba(255, 255, 255, .5) }
 .primary:hover { background: linear-gradient(180deg, #edffca, #e0f9b0 55%, #d2ee9c); box-shadow: 0 14px 30px -14px rgba(216, 244, 163, .75), inset 0 1px 0 rgba(255, 255, 255, .6); transform: translateY(-1px) }
@@ -140,6 +142,12 @@ a:hover, #reuse:hover:enabled { border-color: #4c4e52; background: #313334 }
 .canvas-progress i { display: block; height: 100%; width: 100%; transform-origin: left; transform: scaleX(var(--p, 0)); background: linear-gradient(90deg, color-mix(in srgb, var(--canvas-accent, var(--accent)) 55%, #fff), var(--canvas-accent, var(--accent))); box-shadow: 0 0 12px var(--canvas-accent, var(--accent)); transition: transform .45s cubic-bezier(.2, .8, .2, 1) }
 .canvas-progress.is-indeterminate i { transform: none; width: 38%; animation: slide-bar 1.2s ease-in-out infinite }
 .metadata { min-height: 46px; gap: 12px }
+.metadata > div { min-width: 0 }
+#reuse { flex-shrink: 0 }
+#vision-report { margin-top: 6px; font-size: 13px; line-height: 1.6; color: var(--muted) }
+#vision-report summary { cursor: pointer; color: var(--accent) }
+#vision-report[data-verdict="fail"] summary { color: #ffb297 }
+#vision-report > div { max-height: 14vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-line; margin-top: 4px }
 #info { margin-top: 3px; font-size: 12px; font-variant-numeric: tabular-nums }
 aside { border-left: 1px solid var(--border); display: flex; flex-direction: column; padding: 24px 0 12px; gap: 14px }
 .history-toolbar { margin-inline: 16px }

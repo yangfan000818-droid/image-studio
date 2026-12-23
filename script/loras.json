@@ -64,16 +64,5 @@
     "url": "https://huggingface.co/youknownothing/v1-realism-v1-adapter-ZIT-lora/resolve/fd6d52d1199ad47f73c18db58339ad01ef766fa7/v1-realism.safetensors",
     "sha256": "1fe0487cfe69b31f6d93ec1a1a6e49f75e9ff77adc8d845380ba7352a3931190",
     "size": 170128272
-  },
-  {
-    "id": "pose",
-    "name": "特定姿势 · 弗拉明戈舞",
-    "file": "pose.safetensors",
-    "scale": 0.8,
-    "trigger": "pf_bailarinas",
-    "hint": "偏弗拉明戈舞姿和舞裙。写明手臂、重心与脚位，关节位置由模型生成。",
-    "url": "https://huggingface.co/jarod2212/PrimalFashion_Bailarinas/resolve/493e3ee45150bc81c1cab7d99c01b13f6eb7105f/PrmalFashion_Bailarias_000001200.safetensors",
-    "sha256": "9502d16071ac7e866eff9a1e9814f3cca6fdad76cb2ee134bd576d16b2283545",
-    "size": 42577808
   }
 ]

@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Z-Image-Turbo · 本地生图</title>
-  <link rel="stylesheet" href="/studio.css?v=9">
-  <script src="/studio.js?v=9" defer></script>
+  <link rel="stylesheet" href="/studio.css?v=10">
+  <script src="/studio.js?v=10" defer></script>
 </head>
 <body>
 <header>
@@ -54,6 +54,7 @@
       <label>随机种子<span class="seed"><input id="seed" type="number" min="0" max="4294967295" placeholder="随机"><button type="button" id="random" title="更换种子" aria-label="更换种子">⚄</button></span></label>
     </div>
     <div class="actions">
+      <label class="vision-option" hidden><input id="review" type="checkbox">生成后视觉复核</label>
       <div id="feedback" role="status"></div>
       <progress id="progress" hidden></progress>
       <button class="primary" id="create" type="submit" disabled><span aria-hidden="true">✦</span> 生成图片</button>
@@ -80,7 +81,16 @@
       </div>
       <div class="canvas-progress" id="canvas-progress" hidden aria-hidden="true"><i></i></div>
     </div>
-    <div class="line metadata"><div><strong id="caption"></strong><div id="info"></div></div><button type="button" id="reuse" hidden>复用参数</button></div>
+    <div class="line metadata">
+      <div>
+        <strong id="caption"></strong><div id="info"></div>
+        <details id="vision-report" hidden>
+          <summary></summary>
+          <div></div>
+        </details>
+      </div>
+      <button type="button" id="reuse" hidden>复用参数</button>
+    </div>
   </section>
   <aside>
     <div class="history-toolbar">

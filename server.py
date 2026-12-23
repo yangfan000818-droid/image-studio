@@ -28,9 +28,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageChops, ImageOps
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from script import vision
 from script.render_admission import DRAFT_ID, PROTOCOL
 
 ROOT = Path(__file__).resolve().parent
@@ -51,7 +52,7 @@ CLIENT_CANCEL_TTL = 30
 MAX_PENDING_CANCELLATIONS = 256
 TERMINAL_JOB_TTL = 600
 MAX_TERMINAL_JOBS = 256
-LORA_IDS = ('mj', 'xianxia', 'detail', 'character', 'anime', 'photo', 'pose')
+LORA_IDS = ('mj', 'xianxia', 'detail', 'character', 'anime', 'photo')
 LORA_DIR = ROOT / 'models' / 'loras'
 LORA_MANIFEST = ROOT / 'script' / 'loras.json'
 LORA_MAX_SCALE = 1.5
@@ -66,17 +67,54 @@ class Prompt(BaseModel):
     prompt: str = Field(min_length=1, max_length=PROMPT_LIMIT)
 
 
-class Settings(Prompt):
+class ImageInput(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
+    image_data: str | None = Field(default=None, max_length=16_777_280)
+    client_id: str | None = Field(default=None, min_length=16, max_length=64,
+                                  pattern=r'^[0-9a-fA-F-]+$')
+
+
+class VisionRequest(ImageInput):
+    image_id: str | None = Field(default=None, pattern=f'^{ID_PATTERN.pattern}$')
+    question: str = Field(min_length=1, max_length=PROMPT_LIMIT)
+    review: bool = False
+
+    @model_validator(mode='after')
+    def one_source(self):
+        if (self.image_data is None) == (self.image_id is None):
+            raise ValueError('请提供一张图片或一个历史图片 ID')
+        return self
+
+
+class Settings(Prompt, ImageInput):
     width: int = Field(default=768, ge=512, le=1536, multiple_of=16)
     height: int = Field(default=1024, ge=512, le=1536, multiple_of=16)
     steps: int = Field(default=MODEL['steps'], ge=1, le=20)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
-    image_data: str | None = Field(default=None, max_length=16_777_280)
     image_strength: float = Field(default=0.75, ge=0, le=1)
-    client_id: str | None = Field(default=None, min_length=16, max_length=64,
-                                  pattern=r'^[0-9a-fA-F-]+$')
     lora: str | None = Field(default=None, max_length=64)
     lora_scale: float | None = Field(default=None, ge=0, le=LORA_MAX_SCALE, allow_inf_nan=False)
+    review_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
+    retry_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
+    check_color: str | None = Field(default=None, pattern='^[红橙金黄绿青蓝紫粉]$')
+    check_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
+
+    @model_validator(mode='after')
+    def check_review(self):
+        if self.retry_prompt and (self.retry_prompt == self.prompt or not (self.review_prompt or self.check_color)):
+            raise ValueError('补画需要复核条件和不同的提示词')
+        if self.check_box:
+            left, top, right, bottom = self.check_box
+            if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
+                raise ValueError('复核区域无效')
+        return self
+
+
+class Verdict(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
+    evidence: str = Field(min_length=1, max_length=2000)
+    verdict: Literal['pass', 'fail', 'uncertain']
+    fix: str = Field(max_length=1500)
 
 
 class ClearHistory(BaseModel):
@@ -624,13 +662,58 @@ def save_image(folder, job):
         image.thumbnail((320, 320))
         image.convert('RGB').save(folder / 'thumb.jpg', quality=90)
     (folder / 'source.png').unlink(missing_ok=True)
-    record = {key: value for key, value in job.items() if key not in ('progress_step', 'progress_steps')}
-    record.update(state='done', step=job['steps'])
+    record = {key: value for key, value in job.items()
+              if key not in ('progress_step', 'progress_steps', 'first', 'result_id')}
+    record.update(state='done', step=job['steps'], id=job.get('result_id', job['id']))
     (folder / 'params.json').write_text(json.dumps(record, ensure_ascii=False, indent=2))
-    folder.rename(OUTPUT / job['id'])
-    job.update(record)
+    folder.rename(OUTPUT / record['id'])
+    job.update(state='done', step=job['steps'])
     job.pop('progress_step', None)
     job.pop('progress_steps', None)
+
+
+@asynccontextmanager
+async def model_process(args, lock):
+    # No next model may start until the previous process group is gone.
+    env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
+               HF_HUB_DISABLE_TELEMETRY='1', PYTHONUNBUFFERED='1', PYTHONUTF8='1',
+               TOKENIZERS_PARALLELISM='false')
+    spawn = asyncio.create_task(asyncio.create_subprocess_exec(
+        *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT, env=env, cwd=ROOT, pass_fds=(lock.fileno(),),
+        start_new_session=True))
+    proc, spawn_cancelled = await await_task_with_cancel(spawn)
+    completed = False
+    try:
+        if spawn_cancelled:
+            raise asyncio.CancelledError
+        yield proc
+        completed = True
+    finally:
+        cleanup = asyncio.create_task(cleanup_process_group(proc, proc.pid, completed))
+        _, cancelled = await await_task_with_cancel(cleanup)
+        if cancelled:
+            raise asyncio.CancelledError
+
+
+async def run_vision(path, question, review, lock):
+    if not vision.installed():
+        raise RuntimeError('Vision model unavailable')
+    args = [str(vision.PYTHON), '-I', '-B', str(ROOT / 'script/vision.py'), str(lock.fileno()), str(path)]
+    request = json.dumps({'question': question, 'review': review}).encode()
+    started = time.monotonic()
+    async with asyncio.timeout(90), model_process(args, lock) as proc:
+        output, _ = await proc.communicate(request)
+        if proc.returncode:
+            logging.error('Vision worker exited %s', proc.returncode)
+            raise RuntimeError('Vision worker failed')
+    result = json.loads(output.splitlines()[-1])
+    if review:
+        result = Verdict.model_validate(result).model_dump()
+    elif not (isinstance(result, dict) and isinstance(result.get('answer'), str)
+              and 0 < len(result['answer'].strip()) <= 5000):
+        raise ValueError('Invalid vision answer')
+    return {**result, 'model': vision.MODEL, 'seconds': round(time.monotonic() - started, 2)}
 
 
 async def render(job, folder, lock):
@@ -640,20 +723,9 @@ async def render(job, folder, lock):
     lora = await prepare_lora_job(job, folder)
     lora_path, lora_scale, prompt = lora if lora else (None, None, job['prompt'])
     args = build_render_args(job, folder, cli, weights, lora_path, lora_scale)
-    env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
-               HF_HUB_DISABLE_TELEMETRY='1', PYTHONUNBUFFERED='1', PYTHONUTF8='1')
     start = time.monotonic()
-    spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-        *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, env=env, cwd=ROOT, pass_fds=(lock.fileno(),),
-        start_new_session=True))
-    proc, spawn_cancelled = await await_task_with_cancel(spawn)
-    process_group = proc.pid
-    completed = False
     tail = ''
-    try:
-        if spawn_cancelled:
-            raise asyncio.CancelledError
+    async with model_process(args, lock) as proc:
         proc.stdin.write(prompt.encode())
         await proc.stdin.drain()
         proc.stdin.close()
@@ -669,23 +741,10 @@ async def render(job, folder, lock):
         if await proc.wait() or not (folder / 'image.png').is_file():
             logging.error('MFLUX exited %s: %s', proc.returncode, tail[-1200:])
             raise RuntimeError('MFLUX failed')
-        completed = True
-    finally:
-        cleanup = asyncio.create_task(cleanup_process_group(proc, process_group, completed))
-        cancelled = False
-        while not cleanup.done():
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                cancelled = True
-        await cleanup
-        if cancelled:
-            raise asyncio.CancelledError
     job['seconds'] = round(time.monotonic() - start, 2)
     memory = re.search(r'Peak MLX memory: ([\d.]+) GB', tail)
     job['peak_gb'] = float(memory[1]) if memory else None
-    if completed:
-        job['step'] = job['steps']
+    job['step'] = job['steps']
     if lora_path is not None:
         lora_path.unlink()
 
@@ -742,13 +801,47 @@ async def await_task_with_cancel(task):
     return result, cancelled
 
 
-async def generate(job, source_data=None):
+def new_job_id():
+    return time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(4)
+
+
+async def inspect_render(job, folder, lock):
+    if job.get('review_prompt'):
+        job['state'] = 'reviewing'
+        try:
+            job['vision'] = await run_vision(folder / 'image.png', job['review_prompt'], True, lock)
+        except Exception as exc:
+            logging.warning('Vision review failed: %s', type(exc).__name__)
+            job['vision'] = {'verdict': 'unavailable', 'evidence': '视觉复核未完成，请看图确认。'}
+    if job.get('check_color'):
+        with Image.open(folder / 'image.png') as image:
+            coverage = region_colors(image, *(job.get('check_box') or (0, 0, 100, 100)))
+        job['color_percent'] = coverage[job['check_color']]
+
+
+def needs_retry(job):
+    verdict = job.get('vision', {}).get('verdict')
+    if verdict in ('uncertain', 'unavailable'):
+        return False
+    return verdict == 'fail' or job.get('color_percent', 100) < 0.1
+
+
+async def render_attempt(job, folder, lock):
+    job['state'] = 'loading'
+    await render(job, folder, lock)
+    await inspect_render(job, folder, lock)
+    save_image(folder, job)
+    app.state.history_revision += 1
+
+
+async def generate(job, source_data=None, retry=None):
     try:
         with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='.generating-') as folder:
+            folder = Path(folder)
             if source_data is not None:
                 job['state'] = 'preparing'
                 source_task = asyncio.create_task(asyncio.to_thread(
-                    decode_source_image, source_data, Path(folder)))
+                    decode_source_image, source_data, folder))
                 source_size, source_cancelled = await await_task_with_cancel(source_task)
                 if source_cancelled:
                     raise asyncio.CancelledError
@@ -759,10 +852,33 @@ async def generate(job, source_data=None):
                 job['mode'] = 'text-to-image'
             with render_lock_file() as lock:
                 await acquire_render_lock(lock, job)
-                job['state'] = 'loading'
-                await render(job, Path(folder), lock)
-            save_image(Path(folder), job)
-            app.state.history_revision += 1
+                if not retry:
+                    await render_attempt(job, folder, lock)
+                    return
+                # Publish the first image independently so a cancelled or failed
+                # second attempt cannot destroy it. Keep one client-facing job ID.
+                with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='.generating-') as extra:
+                    extra = Path(extra)
+                    if (folder / 'source.png').exists():
+                        os.link(folder / 'source.png', extra / 'source.png')
+                    second = dict(job, retry_of=job['id'])
+                    second.pop('effective_prompt', None)
+                    second.update(retry)
+                    await render_attempt(job, folder, lock)
+                    if not needs_retry(job):
+                        return
+                    first = {key: job[key] for key in ('id', 'vision', 'color_percent') if key in job}
+                    job.clear()
+                    job.update(second, result_id=new_job_id(), first=first, attempt=2)
+                    try:
+                        await render_attempt(job, extra, lock)
+                    except Exception:
+                        logging.exception('Second attempt failed')
+                        job.update(state='error', message=f'首图 {first["id"]} 已保存，补画失败。')
+                    finally:
+                        if job['state'] != 'done':
+                            job.pop('result_id', None)
+                    remember_terminal_job(job)
     except asyncio.CancelledError:
         job['state'] = 'cancelled'
         remember_terminal_job(job)
@@ -777,6 +893,34 @@ async def generate(job, source_data=None):
     except Exception:
         logging.exception('Image generation failed')
         job.update(state='error', message='无法安全取得模型内存，或生图失败。请检查 oMLX 状态和运行日志。')
+        remember_terminal_job(job)
+
+
+async def analyze(job, request):
+    try:
+        with tempfile.TemporaryDirectory(prefix='z-image-vision-') as folder:
+            if request.image_data is not None:
+                job['state'] = 'preparing'
+                decode = asyncio.create_task(asyncio.to_thread(
+                    decode_source_image, request.image_data, Path(folder)))
+                _, cancelled = await await_task_with_cancel(decode)
+                if cancelled:
+                    raise asyncio.CancelledError
+                path = Path(folder) / 'source.png'
+            else:
+                path = image_path(request.image_id, 'image.png')
+            with render_lock_file() as lock:
+                await acquire_render_lock(lock, job)
+                job['state'] = 'reviewing'
+                result = await run_vision(path, request.question, request.review, lock)
+            job.update(state='done', vision=result)
+    except asyncio.CancelledError:
+        job['state'] = 'cancelled'
+        raise
+    except Exception as exc:
+        logging.warning('Vision task failed: %s', type(exc).__name__)
+        job.update(state='error', message='看图失败，请检查图片、视觉模型和内存交接状态。')
+    finally:
         remember_terminal_job(job)
 
 
@@ -883,12 +1027,16 @@ app.add_middleware(RequestBodyLimitMiddleware, limit=MAX_REQUEST_BYTES)
 
 @app.get('/api/status')
 async def status():
+    job = app.state.job
+    if job and job.get('mode') == 'vision':
+        job = {key: value for key, value in job.items() if key != 'vision'}
     return {'model': MODEL['name'], 'precision': MODEL['precision'], 'quantization': MODEL['quantization'],
-            'job': app.state.job,
+            'job': job,
             'default_model': DEFAULT_MODEL, 'history_revision': app.state.history_revision,
             'models': {DEFAULT_MODEL: MODEL},
             'loras': lora_status_entries(),
-            'capabilities': {'image_to_image': True, 'client_cancellation': True, 'history_revision': True}}
+            'capabilities': {'image_to_image': True, 'client_cancellation': True, 'history_revision': True,
+                             'vision': vision.installed(), 'vision_model': vision.MODEL}}
 
 
 @app.get('/api/jobs/{image_id}')
@@ -912,7 +1060,7 @@ def require_idle():
     if app.state.clearing:
         raise HTTPException(409, '正在清除历史')
     if app.state.submission or (app.state.worker and not app.state.worker.done()):
-        raise HTTPException(409, '已有生成任务正在运行')
+        raise HTTPException(409, '已有生图或看图任务正在运行')
 
 
 async def omlx_status(client):
@@ -965,25 +1113,47 @@ def remember_terminal_job(job):
     }
 
 
+def check_submission(settings):
+    if settings.image_data is not None and len(settings.image_data) > ((MAX_SOURCE_BYTES + 2) // 3) * 4 + 64:
+        raise HTTPException(413, '源图文件超过 12 MiB')
+    purge_pending_cancellations()
+    if settings.client_id and app.state.pending_cancellations.pop(settings.client_id, None) is not None:
+        raise HTTPException(409, '任务已取消')
+    require_idle()
+
+
+@app.post('/api/vision', status_code=202)
+async def start_vision(request: VisionRequest):
+    async with app.state.control_lock:
+        check_submission(request)
+        if not vision.installed():
+            raise HTTPException(503, '请先安装本地视觉模型')
+        if request.image_id:
+            image_path(request.image_id, 'image.png')
+        job = dict(id=new_job_id(), state='queued', mode='vision', client_id=request.client_id,
+                   created=int(time.time()), model=vision.MODEL)
+        app.state.job = job
+        app.state.worker = asyncio.create_task(analyze(job, request))
+        return job
+
+
 @app.post('/api/generate', status_code=202)
 async def start(settings: Settings):
     if settings.width * settings.height > 1024 * 1536:
         raise HTTPException(422, '图片面积超过 1024 × 1536 像素')
-    if settings.seed is None:
-        settings.seed = secrets.randbits(32)
-    image_id = time.strftime('%Y%m%d-%H%M%S-') + secrets.token_hex(4)
-    if settings.image_data is not None and len(settings.image_data) > ((MAX_SOURCE_BYTES + 2) // 3) * 4 + 64:
-        raise HTTPException(413, '源图文件超过 12 MiB')
     # Keep in-flight cancellation distinct from the expiring pre-arrival markers.
     async with app.state.control_lock:
-        purge_pending_cancellations()
-        if settings.client_id and app.state.pending_cancellations.pop(settings.client_id, None) is not None:
-            raise HTTPException(409, '任务已取消')
-        require_idle()
+        check_submission(settings)
         submission = {'client_id': settings.client_id, 'cancelled': False}
         app.state.submission = submission
     try:
         lora_fields = await prepare_lora_request(settings.lora, settings.lora_scale, settings.prompt)
+        retry = None
+        if settings.retry_prompt:
+            retry = await prepare_lora_request(settings.lora, settings.lora_scale, settings.retry_prompt)
+            retry['prompt'] = settings.retry_prompt
+            if settings.seed is None:
+                retry['seed'] = secrets.randbits(32)
     except LoraError as exc:
         raise HTTPException(exc.status, str(exc)) from None
     finally:
@@ -991,12 +1161,14 @@ async def start(settings: Settings):
     # No await between releasing the reservation and publishing the worker.
     if submission['cancelled']:
         raise HTTPException(409, '任务已取消')
-    source_data = settings.image_data
-    job = dict(id=image_id, state='queued', step=0, created=int(time.time()),
-               **settings.model_dump(exclude={'image_data', 'lora', 'lora_scale'}),
+    private = {'image_data', 'lora', 'lora_scale', 'retry_prompt'}
+    job = dict(id=new_job_id(), state='queued', step=0, created=int(time.time()),
+               **settings.model_dump(exclude=private, exclude_none=True),
                **lora_fields)
+    if settings.seed is None:
+        job['seed'] = secrets.randbits(32)
     app.state.job = job
-    app.state.worker = asyncio.create_task(generate(job, source_data))
+    app.state.worker = asyncio.create_task(generate(job, settings.image_data, retry))
     return job
 
 
@@ -1146,6 +1318,12 @@ def color_coverage(image):
     return coverage
 
 
+def region_colors(image, left, top, right, bottom):
+    box = (image.width * left // 100, image.height * top // 100,
+           (image.width * right + 99) // 100, (image.height * bottom + 99) // 100)
+    return color_coverage(image.crop(box))
+
+
 @app.get('/api/jobs/{image_id}/colors')
 def image_colors(image_id: str, left: int = 0, top: int = 0, right: int = 100, bottom: int = 100):
     if not (0 <= left < right <= 100 and 0 <= top < bottom <= 100):
@@ -1155,9 +1333,7 @@ def image_colors(image_id: str, left: int = 0, top: int = 0, right: int = 100, b
         with Image.open(path) as image:
             if image.width * image.height > 1024 * 1536:
                 raise HTTPException(413, '复核图片过大')
-            box = (image.width * left // 100, image.height * top // 100,
-                   (image.width * right + 99) // 100, (image.height * bottom + 99) // 100)
-            return {'id': image_id, 'coverage': color_coverage(image.crop(box))}
+            return {'id': image_id, 'coverage': region_colors(image, left, top, right, bottom)}
     except FileNotFoundError:
         raise HTTPException(404) from None
 

@@ -7,8 +7,9 @@
 | 工具 | 用法 |
 | --- | --- |
 | `z_image_generate` | 传入 `prompt`，可选 `width`、`height`、`steps`、`seed`。返回任务 ID 和 PNG。 |
-| `z_image_edit` | 传入 `prompt`，从项目内的 `image_path` 与 Studio 历史记录的 `image_id` 中选一个。可传 `image_strength`，范围 0 到 1，默认 0.75，越高越接近参考图。 |
-| `z_image_review` | 传入 `image_id`，返回历史 PNG 和像素色相占比。可选 `check_color` 和 `check_box`。 |
+| `z_image_edit` | 传入 `prompt`，从当前消息图片序号 `attachment`、项目内的 `image_path` 与历史图 `image_id` 中选一个。可传 `image_strength`，范围 0 到 1，默认 0.75，越高越接近参考图。 |
+| `z_image_vision` | 看图、识字、分析构图或反推提示词。图片来源同图生图，另传 `question`。当前消息第一张图片用 `attachment=1`。 |
+| `z_image_review` | 传入 `image_id`，返回历史 PNG、视觉报告和像素色相占比。可用 `review_prompt` 指定验收要求，省略时沿用原验收要求或原提示词。 |
 | `z_image_status` | 查看当前任务、可用 LoRA 和最近十条历史。 |
 | `z_image_cancel` | 用 `id` 取消指定的活动任务。Pi 中断也会请求取消。 |
 
@@ -18,6 +19,7 @@
 - `/skill:z-image 写一条竖版海报提示词，画面只有两行字“潮汐档案”和“TIDE / 07”，深色剪纸风格。`
 - `/skill:z-image 用上一张图改绘，保留拱桥和小船的位置，改成雪夜水墨，直接出图。`
 - `/skill:z-image 把上一张图的剑身改成宝蓝色，保留粉色花瓣，缺蓝时补画一次。`
+- 附图后说「帮我看第一张图，分别判断剑刃和背景的颜色，再写一份还原画面的提示词」。
 
 ## 本地 LoRA
 
@@ -31,32 +33,50 @@ Studio 的「画面风格」默认选原始模型。文生图和图生图每次�
 | 角色一致性 | `character` | 0.90 | Character Design Sheet，方图分三栏画同一人物的正、侧、背面。跨场景可用单人参考图辅助，仍需核对身份 |
 | 二次元 | `anime` | 0.80 | Niji 风格插画，适合动漫人物与场景 |
 | 写实摄影 | `photo` | 0.75 | V1 Realism，适合自然光与真实质感 |
-| 特定姿势 | `pose` | 0.80 | Primal Fashion Bailarinas，侧重弗拉明戈舞姿和服饰。其他姿势可用动作描述与参考图，关节位置需看图核对 |
 
-Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lora_scale`，强度大于 0 且最大为 1.5。省略两项即可关闭。服务对角色和舞姿自动添加触发词，保存原始描述和变化后的 `effective_prompt`。补画沿用风格设置。查看 `GET /api/status` 的 `loras` 可知文件是否就位，生成时再核对完整 SHA-256。校验失败会中止该请求。
+Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lora_scale`，强度大于 0 且最大为 1.5。省略两项即可关闭。服务对角色风格自动添加触发词，保存原始描述和变化后的 `effective_prompt`。补画沿用风格设置。查看 `GET /api/status` 的 `loras` 可知文件是否就位，生成时再核对完整 SHA-256。校验失败会中止该请求。
 
-七份权重约 1.72 GB，保存在 `models/loras/`。[清单](../script/loras.json) 固定来源版本、大小与校验值。在项目根目录运行 `.venv/bin/python -B -m script.install_loras --check` 可离线核验。新环境用 `.venv/bin/python -B -m script.install_loras` 安装全部，末尾加 ID 如 `mj photo` 可仅安装指定项。已有文件只校验，损坏时先将该文件移出目录再补装。
+六份权重约 1.68 GB，保存在 `models/loras/`。[清单](../script/loras.json) 固定来源版本、大小与校验值。在项目根目录运行 `.venv/bin/python -B -m script.install_loras --check` 可离线核验。新环境用 `.venv/bin/python -B -m script.install_loras` 安装全部，末尾加 ID 如 `mj photo` 可仅安装指定项。已有文件只校验，损坏时先将该文件移出目录再补装。
 
 安装工具按区间下载，传输中断时在本次运行内重试，完整校验后才发布文件。收到生成请求时服务先预检，并在校验期间保留该请求的取消状态。取得生图排他锁后，服务用 macOS 的 `cp -cP` 在任务私有目录创建独立快照，核对快照的 SHA-256，再由 mflux 子进程以 `--low-ram --no-bake-lora` 按任务加载。子进程退出后清理快照。Qwen4 和 DFlash2 按下文的整组交接规则运行。
 
-## 图生图和颜色复核
+## 独立看图和成图复核
 
 图生图可参考[本机执行说明](../.pi/skills/z-image/references/local.md)选择保留度。大幅改色时可试 0.25–0.4，构图可能变化。
 
-Pi 的文生图和图生图工具出图后会读取像素统计。传 `check_color="蓝"` 检查鲜明的主色，默认整图，也可用 `check_box=[40,20,60,80]` 按百分比指定左、上、右、下边界。若同时提供不同的完整 `retry_prompt`，且指定色相占比低于 0.1%，扩展会用新提示词再提交一次，沿用原始参考图和指定参数。两张图分别进入 Studio 历史。复核不可用或任务取消时停止补画。
+本机 Splash 上的 Qwen4 处理文本。Pi 把用户消息里的图片替换成带序号的文字说明发给 Qwen4，原始附件可供视觉工具和终端使用。独立的 Qwen3-VL 每次看一张图，最长边缩至 896 像素以内。小字、细小物件和复杂数量可能误判。图生图复核读取成图，比较改动时可另行查看原图。
 
-色相范围有重叠，深暗、低饱和度像素可能被滤掉。本机 Qwen4 只接收文本，Pi 终端显示的 PNG 供人查看。像素统计适合发现明显缺色，主体归属、数量和造型需要看图确认。
+Pi 文生图和图生图默认看图，`review_prompt` 描述验收标准，省略时采用生成提示词。传 `vision=false` 可跳过视觉模型。Studio 默认关闭「生成后视觉复核」，勾选后按原始画面描述验收，生成后在预览下方展开报告。视觉模型检查主体、数量、姿态、位置、颜色归属和文字等，报告包含 `verdict`、可见证据 `evidence` 和修正建议 `fix`。判定为 `pass`、`fail` 或 `uncertain`，模型缺失、超时或输出无效时，服务标为 `unavailable` 并保留成图。
 
-Studio 和 Pi 共用一个任务。额外的生成请求返回 409。Studio 可以查看等待状态、采样进度和结果，或取消正在等待或运行的任务。图生图会跳过部分采样步骤，进度条按实际采样步数显示。结果保存在 `~/Pictures/Z-Image/<任务 ID>/`。复用参数会清空当前参考图并恢复保留度，若要继续图生图需重新选择图片。
+色相统计独立计算。传 `check_color="蓝"` 检查鲜明的主色，默认整图，也可用 `check_box=[40,20,60,80]` 按百分比指定左、上、右、下边界。色相范围有重叠，深暗、低饱和度像素可能被滤掉。蓝背景会计入蓝色占比，剑刃的颜色归属要结合视觉报告判断。
+
+需要补画时，Pi 随首次请求提交不同的完整 `retry_prompt`。视觉明确判为 `fail` 或指定色相占比低于 0.1% 时，服务用备用提示词补画一次，沿用原始参考图、LoRA、尺寸、步数和指定种子，随机种子则重新抽取。两次都按同一标准复核。视觉结果为 `uncertain` 或 `unavailable` 时停止补画。只测颜色时按色相阈值判断。Studio 的复选框只启用复核。
+
+直接调用 `POST /api/generate` 时传入 `review_prompt` 启用视觉复核，按需传入 `retry_prompt`、`check_color` 和 `check_box`。独立看图用 `POST /api/vision`，传 `question` 和 `image_id` 或 `image_data`，可选 `client_id`。默认返回问答，传 `review=true` 可按问题中的要求做结构化审核。模型缺失时独立看图返回 503。两个接口均返回 202 和任务 ID，用 `GET /api/jobs/{id}` 跟踪，视觉阶段为 `reviewing`，完成后从 `vision.answer` 或 `vision.verdict` 读取结果。独立看图只在任务中返回答案，跳过图库写入。
+
+Studio 和 Pi 共用一个任务。额外的生图或看图请求返回 409。Studio 可以查看等待状态、采样进度和结果，或取消正在等待或运行的任务。图生图会跳过部分采样步骤，进度条按实际采样步数显示。结果保存在 `~/Pictures/Z-Image/<图片 ID>/`。首图的 `id` 用于全程查询与取消。补画成功后 `first` 存首图摘要，`result_id` 指向补画图，两张图分别进入历史，补画失败或取消时仍可查看首图。复用参数会清空当前参考图并恢复保留度，若要继续图生图需重新选择图片。
 
 服务只接收 PNG、JPEG、WebP 的 data URL，限制原始文件 12 MiB、解码后 16,777,216 像素。参考图经校验后转为任务私有临时目录中的 PNG。生成成功时先删除源图再发布结果，失败或取消时清理目录。取消会等待解码、子进程创建和进程组退出。提交中断按 `client_id` 补偿取消，提前到达的取消标记保留 30 秒，最多 256 条。已取消及失败的任务可按 ID 短期查询，缓存上限 256 条、有效期 10 分钟。
+
+## 安装独立视觉模型
+
+在项目根目录用独立环境安装。权重约 3.09 GB，模型目录放在项目的 `models/` 中。运行时从本地读取，模型由 Studio 启动，oMLX 模型池仅管理 Qwen4 和配套草稿。
+
+```sh
+.venv/bin/python -B -m venv .venv/vision
+.venv/vision/bin/python -m pip install 'mlx-vlm==0.8.6' 'mlx==0.32.5'
+.venv/bin/hf download mlx-community/Qwen3-VL-4B-Instruct-4bit --revision 2fd8dacbdb8f1e54b8c005f081ec5bf79c56376b --local-dir models/Qwen3-VL-4B-Instruct-4bit
+.venv/bin/python -B -c 'from script.vision import check_weights; check_weights()'
+```
+
+`GET /api/status` 的 `capabilities.vision` 检查环境入口和基本文件。每次视觉推理前重新校验权重 SHA-256 和 macOS 内存压力。MLX 缓存上限为 256 MiB，内存指导值为 6 GiB，单次视觉子进程超时为 90 秒。
 
 ## Qwen4 和 DFlash2 共用一个 Splash 实例
 
 本机 Qwen4 经 oMLX 的 `external_engine=splash` 启动。SplashEngine 把匹配的 `Inco-Qwen4-35B-A3B-DFlash2` 作为 `--draft-model` 传给同一次 `serve`。同一原生进程加载主权重和辅助草稿权重，执行推测解码，二者作为一组与 Z-Image 互斥。oMLX 的 `dflash_enabled` 控制内置引擎，Splash 有独立的草稿加载路径。oMLX 状态显示一个已加载的主模型，内存预算需要覆盖整组权重、缓存及运行开销。
 
 1. 7860 收到请求后先取得 `~/.omlx/render-ttl.lock` 排他锁，校验 8000 的 `/v1/models/status` 返回整数 `render_admission=1`，再等已有推理和加载完成。此时新到的引擎请求排队。只剩空闲的默认 Qwen4 时，7860 通过 oMLX 管理接口把该模型的空闲卸载时间临时缩短到 **10 秒**。仅对未固定且原空闲时间超过 10 秒的模型生效。oMLX 根据最后一次使用时间和自己的检查周期执行卸载。生图最多等待 360 秒，期间可取消，超时或状态无法确认时终止。
-2. 7860 取得 `~/.omlx/render.lock` 的排他锁（EX）后再查一次 oMLX，核对单模型模式、Splash 启动器路径、默认主模型、配套草稿、模型池及原生 Splash 进程。发现其他模型条目、配置异常或状态冲突时阻止启动。mflux 在独立进程组中继承 EX，正常完成或取消时服务等进程组退出后再释放锁。
+2. 7860 取得 `~/.omlx/render.lock` 的排他锁（EX）后再查一次 oMLX，核对单模型模式、Splash 启动器路径、默认主模型、配套草稿、模型池及原生 Splash 进程。发现其他模型条目、配置异常或状态冲突时阻止启动。mflux 和 Qwen3-VL 分别在独立进程组中继承 EX。服务在首图、视觉复核、可选补画和再次复核期间一直持锁，每个进程组完全退出后才启动下一组。独立看图走同一套交接，取消时也等进程组退出再释放锁。
 3. 8000 通过 `EnginePool.get_engine` 接受推理、手动加载和预加载。进入模型池前按顺序尝试取得这两把锁的共享锁（SH）。任一忙时释放已拿的锁，异步重试，最多等 360 秒。等待期间不占用模型池锁，状态接口可用。客户端断开时取消其排队。生图结束后，多条请求依次取得同一个引擎，推理仍由 oMLX 管理。
 4. 冷启动时每 250 毫秒读取 oMLX 内存守卫给出的动态目标。连续四次波动不超过 256 MiB 且均达到 18 GiB 即可继续。5 秒后仍在 16 至 18 GiB 之间时，须满足同样的稳定条件。低于 16 GiB 或持续波动时拒绝本次加载，释放内存后可重试。热请求直接复用可用的引擎。若进程故障或运行参数变化触发重载，等旧引擎卸载完成后重新采样。
 5. oMLX 取得引擎后释放本次请求的两把锁。原有的 `~/.omlx/bin/splash-guard` 在 `serve` 时独立取得 `render.lock` 共享锁，由 Splash 服务进程持续持有。父进程异常退出时，7860 还会检查原生 `splash` 进程。

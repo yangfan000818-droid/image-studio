@@ -85,7 +85,8 @@ function formatElapsed(seconds) {
 }
 const stateLabels = {
   queued: '排队中', unloading_model: '卸载已加载模型', waiting: '等待模型内存', waiting_model: '等待模型内存',
-  preparing: '准备参考图', loading: '加载模型', generating: '生成中', saving: '保存图片', stopping: '正在取消'
+  preparing: '准备参考图', loading: '加载模型', generating: '生成中', saving: '保存图片',
+  reviewing: '视觉分析中', stopping: '正在取消'
 }
 function updateCanvasJob(job, active, origin) {
   const state = job?.state
@@ -110,6 +111,8 @@ function updateCanvasJob(job, active, origin) {
   if (usable) canvasProgress.style.setProperty('--p', String(ratio))
   else canvasProgress.style.removeProperty('--p')
   const meta = []
+  if (job.attempt === 2) meta.push('补画 1/1')
+  if (job.mode === 'vision') meta.push('独立看图')
   if (job.mode === 'image-to-image') meta.push('图生图')
   if (job.lora) {
     const item = loras.find(lora => lora.id === job.lora)
@@ -215,23 +218,29 @@ function restore(record) {
   syncRange(el('#image-strength'))
   const messages = []
   if (record.mode === 'image-to-image') messages.push('历史源图已清理，请重新选择参考图。')
-  const loraId = typeof record.lora === 'string' ? record.lora : ''
-  if (loraId) {
-    if (![...loraField.options].some(option => option.value === loraId)) {
-      loraField.add(new Option(loraId + '（权重缺失）', loraId))
-    }
-    loraField.value = loraId
-    const item = loras.find(lora => lora.id === loraId)
-    const scale = Number.isFinite(record.lora_scale) ? record.lora_scale : (item?.scale ?? 0.6)
-    setLoraScale(scale)
+  const item = loras.find(lora => lora.id === record.lora)
+  if (item) {
+    loraField.value = item.id
+    setLoraScale(Number.isFinite(record.lora_scale) ? record.lora_scale : item.scale)
   } else {
     loraField.value = ''
+    if (record.lora) messages.push('原风格已移除，已改用原始模型。')
   }
   feedback.textContent = messages.join(' ')
   updateLoraUI()
 }
 function show(record) {
   selected = record
+  const report = el('#vision-report')
+  const vision = record?.vision
+  const labels = {pass:'符合', fail:'不符合', uncertain:'无法确定', unavailable:'未完成'}
+  report.hidden = !vision
+  report.open = false
+  if (vision) {
+    report.dataset.verdict = vision.verdict
+    report.querySelector('summary').textContent = '视觉复核 · ' + (labels[vision.verdict] || '待确认')
+    report.querySelector('div').textContent = [vision.evidence, vision.fix && '修正建议：' + vision.fix].filter(Boolean).join('\n')
+  }
   if (!record) {
     el('#lightbox').close()
     el('#lightbox img').removeAttribute('src')
@@ -352,21 +361,23 @@ function displayJob(job) {
   el('#create').hidden = busy
   el('#cancel').hidden = !busy
   el('#cancel').disabled = state === 'stopping'
+  el('#cancel').textContent = job?.mode === 'vision' ? '取消看图' : '取消生成'
   progress.hidden = !busy
   updateCanvasJob(job, busy, origin)
   if (!job) return
   const step = job.progress_step ?? job.step
   const steps = job.progress_steps ?? job.steps
-  progress.max = steps
-  if (step !== undefined && step !== null) progress.value = step
+  progress.max = steps || 1
+  if (state === 'generating' && Number.isFinite(step)) progress.value = step
   else progress.removeAttribute('value')
   const message = {
-    queued:'准备生成…', unloading_model:'正在卸载已加载模型…', waiting:'等待模型释放内存…', waiting_model:'等待 oMLX 释放模型内存…',
+    queued:job.mode === 'vision' ? '准备看图…' : '准备生成…', unloading_model:'正在卸载已加载模型…', waiting:'等待模型释放内存…', waiting_model:'等待 oMLX 释放模型内存…',
     preparing:'正在准备参考图…', loading:'正在加载本地模型…', generating:'生成中 · ' + step + ' / ' + steps + ' 步',
-    saving:'正在保存图片…', stopping:'正在取消…', cancelled: origin === 'pi' ? 'Pi 任务已取消。' : '已取消生成', error:job.message
+    reviewing:'正在用 Qwen3-VL 看图…', saving:'正在保存图片…', stopping:'正在取消…', cancelled: origin === 'pi' ? 'Pi 任务已取消。' : '已取消任务', error:job.message
   }[state] || ''
   feedback.textContent = origin === 'pi' && state !== 'cancelled' && message ? 'Pi 调用 · ' + message : message
   if (state === 'done') feedback.textContent = origin === 'pi' ? 'Pi 调用完成。' : job.mode === 'image-to-image' ? '图生图已完成。' : '图片已生成。'
+  if (state === 'done' && job.mode === 'vision') feedback.textContent = '视觉分析完成。'
 }
 async function poll() {
   const revision = jobRevision
@@ -376,14 +387,15 @@ async function poll() {
     if (revision !== jobRevision) return
     const job = status.job
     serviceCapabilities = status.capabilities || {}
+    el('.vision-option').hidden = !serviceCapabilities.vision
     syncLoras(status.loras)
     el('.system').classList.add('online')
     el('#connection').textContent = '本机已连接'
     el('.chip').textContent = 'MLX · ' + status.precision
     const changed = job?.id !== seenJob
-    const generated = job?.state === 'done' && (busy || changed)
+    const generated = job?.state === 'done' && job.mode !== 'vision' && (busy || changed)
     if (!loaded || historyRevision !== status.history_revision || generated) {
-      await refreshHistory(generated ? job.id : selected?.id, revision)
+      await refreshHistory(generated ? job.result_id || job.id : selected?.id, revision)
       if (revision !== jobRevision) return
       historyRevision = status.history_revision
     }
@@ -439,6 +451,7 @@ form.onsubmit = async event => {
     }
     /** @type {Record<string, unknown>} */
     const requestBody = payload
+    if (serviceCapabilities?.vision && el('#review').checked) requestBody.review_prompt = payload.prompt
     if (loraPayload) Object.assign(requestBody, loraPayload)
     if (sourceData) {
       requestBody.image_data = sourceData
