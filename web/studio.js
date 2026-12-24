@@ -19,6 +19,7 @@ const loraScale = el('#lora-scale')
 const loraHint = el('#lora-hint')
 const loraGroups = [
   ['国风与动漫', ['xianxia', 'ink-style', 'anime', 'lyara']],
+  ['人像与建模', ['cg-portrait', 'dark-gothic']],
   ['创作辅助', ['detail', 'character']]
 ]
 const canvas = el('#canvas')

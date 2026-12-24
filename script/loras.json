@@ -64,5 +64,27 @@
     "url": "https://huggingface.co/Alex995647/loras-z-image-turbo/resolve/077adba908b9f1848565ebf8f122c512824f9b6a/zyd232-s-ink-style/zyd232_InkStyle_Z-Image_v1.2.safetensors",
     "sha256": "b61cec2bbf104ecae328b0293fea329cdb9807df3fd6fe82f1fcb6ff3e4bcfd5",
     "size": 21319264
+  },
+  {
+    "id": "cg-portrait",
+    "name": "唯美CG建模",
+    "file": "cg-portrait.safetensors",
+    "scale": 0.7,
+    "trigger": "",
+    "hint": "适合半写实 3D 数字人。写清五官比例、发丝高光、皮肤透光感与服饰材质。人偶感过强时降低强度。",
+    "url": "https://huggingface.co/RunningHubAI/rh-z-image-cg-lora/resolve/a6d6dfa700702b008ab041831863d80c33b74225/Z-image-%E4%BA%BA%E5%83%8F%E5%86%99%E7%9C%9FCG%E4%BA%BA%E5%81%B6%E5%8A%A8%E6%BC%AB.safetensors",
+    "sha256": "9595095a6d68fb5d5792de4832d0224ee67f481bd20166dcb550e441576e1186",
+    "size": 170128232
+  },
+  {
+    "id": "dark-gothic",
+    "name": "暗黑哥特",
+    "file": "dark-gothic.safetensors",
+    "scale": 0.7,
+    "trigger": "darkGothic",
+    "hint": "适合高反差暗景和精细金属装饰。写清主光照亮的部位，暗处用微弱反光保留层次。",
+    "url": "https://huggingface.co/EllaPriest45/ZIT_Styles/resolve/933075f507b25fece8427d59ee10c50eb92ae1b5/Dark%20Gothic%20Style%20-%20ZIT%20-%20darkGothic.safetensors",
+    "sha256": "9176747ec3e423e831b82e35dc1fd6e7e9d80684be78bbda1f3a82a0be97ad64",
+    "size": 140160108
   }
 ]
