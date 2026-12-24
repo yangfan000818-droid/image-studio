@@ -108,5 +108,27 @@
     "url": "https://huggingface.co/tarn59/pixel_art_style_lora_z_image_turbo/resolve/0a5092d1619664d94a5a36784f92db84b3ae62bd/pixel_art_style_z_image_turbo.safetensors",
     "sha256": "09b1b45ceed0202929bca528e51b50208d0160f4e9d2ba0f42cb7e739a43577f",
     "size": 170128328
+  },
+  {
+    "id": "gothic-lines",
+    "name": "哥特幻想线稿",
+    "file": "gothic-lines.safetensors",
+    "scale": 0.8,
+    "trigger": "G0thicL1nes",
+    "hint": "适合高细节哥特幻想插画与人物。写清白羽、青蓝宝石、黑金镂空纹样、银白高调背景与光线，默认强度 0.8。",
+    "url": "https://huggingface.co/Alex995647/loras-z-image-turbo/resolve/077adba908b9f1848565ebf8f122c512824f9b6a/velvet-s-mythic-fantasy-styles-flux-pony-illustrious-zit/ZiTMythG0thicL1nes.safetensors",
+    "sha256": "96e6c9a2fb844013146a3c78387590b9fccc84a4549a2bc2138050af1688f4cf",
+    "size": 170129464
+  },
+  {
+    "id": "ob-portrait",
+    "name": "OB 半写实肖像画",
+    "file": "ob-portrait.safetensors",
+    "scale": 0.7,
+    "trigger": "OBxiaoxiang",
+    "hint": "适合带绘画感的半写实肖像。写清面部明暗、皮肤质感、发丝轮廓光与服饰材质。",
+    "url": "https://huggingface.co/Alex995647/loras-z-image-turbo/resolve/077adba908b9f1848565ebf8f122c512824f9b6a/ob-semi-realistic-portrait-painting/OB%E5%8D%8A%E5%86%99%E5%AE%9E%E8%82%96%E5%83%8F%E7%94%BB2.0%20OB%20Semi-Realistic%20Portraits%20z-%20image%20turbo.safetensors",
+    "sha256": "81ce6b21263c35d0cc94dc1b0f61ad3162c1eeaff947fa31fdf75d2605fad64b",
+    "size": 184375364
   }
 ]
