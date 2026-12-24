@@ -41,6 +41,8 @@ OUTPUT = Path.home() / 'Pictures/Z-Image'
 OMLX = Path.home() / '.omlx'
 ID_PATTERN = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}')
 PORT = 7860
+MAX_OUTPUT_SIDE = 2048
+MAX_OUTPUT_PIXELS = MAX_OUTPUT_SIDE ** 2
 MAX_SOURCE_BYTES = 12 * 1024 * 1024
 MAX_SOURCE_PIXELS = 16_777_216
 MAX_REQUEST_BYTES = 18 * 1024 * 1024
@@ -54,7 +56,7 @@ TERMINAL_JOB_TTL = 600
 MAX_TERMINAL_JOBS = 256
 LORA_IDS = ('xianxia', 'detail', 'character', 'anime', 'lyara', 'ink-style',
             'cg-portrait', 'dark-gothic', 'aw-portrait', 'pixel-art',
-            'gothic-lines', 'ob-portrait')
+            'gothic-lines', 'ob-portrait', 'impasto')
 LORA_DIR = ROOT / 'models' / 'loras'
 LORA_MANIFEST = ROOT / 'script' / 'loras.json'
 LORA_MAX_SCALE = 1.5
@@ -89,8 +91,8 @@ class VisionRequest(ImageInput):
 
 
 class Settings(Prompt, ImageInput):
-    width: int = Field(default=768, ge=512, le=1536, multiple_of=16)
-    height: int = Field(default=1024, ge=512, le=1536, multiple_of=16)
+    width: int = Field(default=768, ge=512, le=MAX_OUTPUT_SIDE, multiple_of=16)
+    height: int = Field(default=1024, ge=512, le=MAX_OUTPUT_SIDE, multiple_of=16)
     steps: int = Field(default=MODEL['steps'], ge=1, le=20)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
     image_strength: float = Field(default=0.75, ge=0, le=1)
@@ -1141,8 +1143,8 @@ async def start_vision(request: VisionRequest):
 
 @app.post('/api/generate', status_code=202)
 async def start(settings: Settings):
-    if settings.width * settings.height > 1024 * 1536:
-        raise HTTPException(422, '图片面积超过 1024 × 1536 像素')
+    if settings.width * settings.height > MAX_OUTPUT_PIXELS:
+        raise HTTPException(422, f'图片面积不能超过 {MAX_OUTPUT_PIXELS:,} 像素')
     # Keep in-flight cancellation distinct from the expiring pre-arrival markers.
     async with app.state.control_lock:
         check_submission(settings)
@@ -1333,7 +1335,7 @@ def image_colors(image_id: str, left: int = 0, top: int = 0, right: int = 100, b
     path = image_path(image_id, 'image.png')
     try:
         with Image.open(path) as image:
-            if image.width * image.height > 1024 * 1536:
+            if image.width * image.height > MAX_OUTPUT_PIXELS:
                 raise HTTPException(413, '复核图片过大')
             return {'id': image_id, 'coverage': region_colors(image, left, top, right, bottom)}
     except FileNotFoundError:

@@ -2,12 +2,15 @@ const el = selector => document.querySelector(selector)
 const form = el('#controls')
 const promptField = el('#prompt')
 const ratios = [...document.querySelectorAll('[data-ratio]')]
+const sizeLabels = { fast: '快速', standard: '标准', high: '高清', '1k': '1K', '2k': '2K' }
 const sizes = {
-  '3:4': [[576, 768], [768, 1024], [960, 1280]],
-  '1:1': [[512, 512], [768, 768], [1024, 1024]],
-  '4:3': [[768, 576], [1024, 768], [1280, 960]],
-  '2:3': [[512, 768], [768, 1152], [1024, 1536]],
-  '3:2': [[768, 512], [1152, 768], [1536, 1024]]
+  '3:4': [['fast', 576, 768], ['standard', 768, 1024], ['high', 960, 1280], ['2k', 1536, 2048]],
+  '1:1': [['fast', 512, 512], ['standard', 768, 768], ['high', 1024, 1024], ['2k', 2048, 2048]],
+  '4:3': [['fast', 768, 576], ['standard', 1024, 768], ['high', 1280, 960], ['2k', 2048, 1536]],
+  '2:3': [['fast', 512, 768], ['1k', 768, 1152], ['2k', 1344, 2016]],
+  '3:2': [['fast', 768, 512], ['1k', 1152, 768], ['2k', 2016, 1344]],
+  '16:9': [['1k', 1024, 576], ['2k', 2048, 1152]],
+  '9:16': [['1k', 576, 1024], ['2k', 1152, 2048]]
 }
 const sizeField = el('#size')
 const feedback = el('#feedback')
@@ -18,7 +21,7 @@ const loraField = el('#lora')
 const loraScale = el('#lora-scale')
 const loraHint = el('#lora-hint')
 const loraGroups = [
-  ['国风与动漫', ['xianxia', 'ink-style', 'anime', 'lyara']],
+  ['国风与动漫', ['xianxia', 'ink-style', 'anime', 'impasto', 'lyara']],
   ['人像与影视', ['aw-portrait', 'ob-portrait', 'cg-portrait', 'dark-gothic', 'gothic-lines']],
   ['插画与创作', ['pixel-art', 'detail', 'character']]
 ]
@@ -197,11 +200,26 @@ function syncLoras(value) {
   updateLoraUI()
   if (selected) show(selected)
 }
-function chooseRatio(ratio, index = 1) {
+function chooseRatio(ratio, value) {
+  const presets = sizes[ratio]
+  const previous = ratios.find(button => button.getAttribute('aria-pressed') === 'true')?.dataset.ratio
+  const tier = sizeField.selectedOptions[0]?.dataset.tier
+  const sameWideTiers = presets[0][0] === '1k' && sizes[previous]?.[0][0] === '1k'
+  const keepTier = tier !== '2k' || previous === ratio || sameWideTiers
+  const options = presets.map(([key, w, h]) => {
+    const label = sizeLabels[Math.max(w, h) === 1024 ? '1k' : key]
+    const option = new Option(label + '　' + w + ' × ' + h, w + 'x' + h)
+    option.dataset.tier = key
+    return option
+  })
+  const selectedOption = options.find(option => option.value === value)
+    ?? (keepTier ? options.find(option => option.dataset.tier === tier) : undefined)
+    ?? options.find(option => option.dataset.tier === 'standard')
+    ?? options.find(option => option.dataset.tier === '1k')
+    ?? options[0]
   for (const button of ratios) button.setAttribute('aria-pressed', String(button.dataset.ratio === ratio))
-  const names = ['快速', '标准', '高清']
-  sizeField.replaceChildren(...sizes[ratio].map(([w, h], i) => new Option(names[i] + '　' + w + ' × ' + h, w + 'x' + h)))
-  sizeField.selectedIndex = index
+  sizeField.replaceChildren(...options)
+  sizeField.value = selectedOption.value
   updateSize()
 }
 function updateSize() {
@@ -222,11 +240,11 @@ function restore(record) {
   clearSourceInput()
   promptField.value = record.prompt
   const value = record.width + 'x' + record.height
-  const ratio = Object.keys(sizes).find(key => sizes[key].some(pair => pair.join('x') === value))
+  const ratio = Object.keys(sizes).find(key => sizes[key].some(([, w, h]) => w === record.width && h === record.height))
   if (ratio) {
-    chooseRatio(ratio, sizes[ratio].findIndex(pair => pair.join('x') === value))
+    chooseRatio(ratio, value)
   } else {
-    chooseRatio('3:4')
+    chooseRatio('3:4', '768x1024')
     sizeField.add(new Option('自定义　' + value, value, true, true))
     ratios.forEach(button => button.setAttribute('aria-pressed', 'false'))
     updateSize()
@@ -598,14 +616,14 @@ async function clearHistory(ids) {
 el('#clear').onclick = () => { promptField.value = ''; feedback.textContent = ''; promptField.focus() }
 el('#random').onclick = () => { el('#seed').value = crypto.getRandomValues(new Uint32Array(1))[0] }
 el('#reuse').onclick = () => { restore(selected); promptField.focus() }
-for (const button of ratios) button.onclick = () => chooseRatio(button.dataset.ratio, Math.min(sizeField.selectedIndex, 2))
+for (const button of ratios) button.onclick = () => chooseRatio(button.dataset.ratio)
 sizeField.onchange = updateSize
 el('#zoom').onclick = el('.picture').onclick = () => {
   el('#lightbox img').src = el('#hero').src
   el('#lightbox').showModal()
 }
 el('#lightbox').onclick = () => el('#lightbox').close()
-chooseRatio('3:4')
+chooseRatio('16:9')
 syncRange(el('#image-strength'))
 syncRange(loraScale)
 poll()

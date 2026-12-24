@@ -130,5 +130,16 @@
     "url": "https://huggingface.co/Alex995647/loras-z-image-turbo/resolve/077adba908b9f1848565ebf8f122c512824f9b6a/ob-semi-realistic-portrait-painting/OB%E5%8D%8A%E5%86%99%E5%AE%9E%E8%82%96%E5%83%8F%E7%94%BB2.0%20OB%20Semi-Realistic%20Portraits%20z-%20image%20turbo.safetensors",
     "sha256": "81ce6b21263c35d0cc94dc1b0f61ad3162c1eeaff947fa31fdf75d2605fad64b",
     "size": 184375364
+  },
+  {
+    "id": "impasto",
+    "name": "Impasto · 2.5D 厚涂动漫",
+    "file": "impasto.safetensors",
+    "scale": 0.8,
+    "trigger": "",
+    "hint": "适合带绘画质感的动漫角色和场景。写清窗光与室内光的冷暖、衣料编织纹理和木面反光。",
+    "url": "https://huggingface.co/RunningHubAI/rh-z-image-impasto-2.5d-anime-style-lora/resolve/4c2240d879fcafd428c977cfd4ff3e75e7d57165/Impasto%202.5D%20Anime%20Style.safetensors",
+    "sha256": "539824b4032e70aa024d20bd3d747cd835f60163445d928d4e63ae74a3e36b19",
+    "size": 21319304
   }
 ]

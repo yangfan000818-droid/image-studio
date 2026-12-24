@@ -46,7 +46,7 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         job['seconds'] = 1
 
     async def generate(self, **fields):
-        payload = dict(width=512, height=512, prompt='original', **fields)
+        payload = {'width': 512, 'height': 512, 'prompt': 'original', **fields}
         response = await self.client.post('/api/generate', json=payload)
         self.assertEqual(response.status_code, 202)
         job = response.json()
@@ -54,6 +54,28 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('retry_prompt', job)
         await server.app.state.worker
         return (await self.client.get('/api/jobs/' + job['id'])).json()
+
+    async def test_native_2k_generation_and_color_review(self):
+        for width, height in ((2048, 1152), (1152, 2048), (2048, 2048)):
+            with self.subTest(width=width, height=height):
+                job = await self.generate(width=width, height=height)
+                self.assertEqual(job['state'], 'done')
+                with Image.open(self.output / job['id'] / 'image.png') as image:
+                    self.assertEqual(image.size, (width, height))
+                colors = await self.client.get(f"/api/jobs/{job['id']}/colors")
+                self.assertEqual(colors.status_code, 200)
+                self.assertEqual(colors.json()['coverage']['红'], 100)
+
+    async def test_invalid_output_dimensions_are_rejected_before_render(self):
+        for width, height in ((2048, 2064), (2064, 512), (1153, 2048), (496, 1024), (3840, 2160)):
+            with self.subTest(width=width, height=height):
+                response = await self.client.post('/api/generate', json={
+                    'prompt': 'original', 'width': width, 'height': height,
+                })
+                self.assertEqual(response.status_code, 422)
+        self.admit.assert_not_called()
+        self.render.assert_not_called()
+        self.assertEqual(server.history(), [])
 
     async def test_review_and_one_retry_hold_the_same_lock_and_use_original_source(self):
         reviews = []

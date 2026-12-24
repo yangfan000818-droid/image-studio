@@ -71,10 +71,12 @@ input[type=range]::-moz-range-thumb { width: 10px; height: 10px; border-radius: 
 .ratios button:active { transform: translateY(1px) scale(.97) }
 .ratios b { height: 18px; width: 14px; display: block; border: 1.5px solid; border-radius: 2px; margin: 0 auto 5px; transition: transform .2s cubic-bezier(.2, .8, .2, 1) }
 .ratios button:hover b { transform: scale(1.08) }
-.ratios button:nth-child(2) b { width: 18px }
-.ratios button:nth-child(3) b { width: 19px; height: 14px; margin-block: 2px 7px }
-.ratios button:nth-child(4) b { width: 12px }
-.ratios button:nth-child(5) b { width: 21px; height: 14px; margin-block: 2px 7px }
+.ratios [data-ratio="16:9"] b { width: 24px; height: 14px; margin-block: 2px 7px }
+.ratios [data-ratio="3:2"] b { width: 21px; height: 14px; margin-block: 2px 7px }
+.ratios [data-ratio="4:3"] b { width: 19px; height: 14px; margin-block: 2px 7px }
+.ratios [data-ratio="1:1"] b { width: 18px }
+.ratios [data-ratio="2:3"] b { width: 12px }
+.ratios [data-ratio="9:16"] b { width: 10px }
 .ratios [aria-pressed=true] { background: #313729; border-color: #a7be81; color: var(--accent); box-shadow: 0 0 0 3px rgba(216, 244, 163, .08), inset 0 1px 0 rgba(216, 244, 163, .12) }
 select { padding: 9px 10px }
 .pair { display: grid; grid-template-columns: 1fr 1.5fr; gap: 12px; margin-top: 20px }
