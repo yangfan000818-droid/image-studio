@@ -86,5 +86,38 @@
     "url": "https://huggingface.co/EllaPriest45/ZIT_Styles/resolve/933075f507b25fece8427d59ee10c50eb92ae1b5/Dark%20Gothic%20Style%20-%20ZIT%20-%20darkGothic.safetensors",
     "sha256": "9176747ec3e423e831b82e35dc1fd6e7e9d80684be78bbda1f3a82a0be97ad64",
     "size": 140160108
+  },
+  {
+    "id": "aw-portrait",
+    "name": "真实人像写真",
+    "file": "aw-portrait.safetensors",
+    "scale": 0.7,
+    "trigger": "",
+    "hint": "适合真实摄影人像、自然棚拍光和皮肤质感。写清人物、服装、景别与主光方向，面部过度磨皮时可降低强度。",
+    "url": "https://huggingface.co/Shakker-Labs/AWPortrait-Z/resolve/9f264c4784cf3a9be4ba4769b9bb516d84905365/AWPortrait-Z.safetensors",
+    "sha256": "fde6d41cf184ed64a942447955cf0204102eeabfa1d220bb1ad542ecee7cbca3",
+    "size": 680326944
+  },
+  {
+    "id": "technically-color",
+    "name": "复古胶片色彩",
+    "file": "technically-color.safetensors",
+    "scale": 0.7,
+    "trigger": "t3chnic4lly",
+    "hint": "适合 1960 年代电影胶片色调，色彩浓郁饱和、光影反差鲜明，带轻微辉光。写清年代、场景与光线，颜色过艳时降低强度。",
+    "url": "https://huggingface.co/renderartist/Technically-Color-Z-Image-Turbo/resolve/193838d6d10d552514d51105fa1c07e4a7bbd7e6/Technically_Color_Z_Image_Turbo_v1_renderartist_2000.safetensors",
+    "sha256": "650539cfed33adc2b611968c8cd2bb35c269bb8b1acfbfd58eed2c8978d1c55e",
+    "size": 255161456
+  },
+  {
+    "id": "pixel-art",
+    "name": "复古像素画",
+    "file": "pixel-art.safetensors",
+    "scale": 0.7,
+    "trigger": "Pixel art style.",
+    "hint": "适合像素画与游戏像素美术。写清主体、动作、配色和像素块粗细，避免要求连续平滑的写实细节。",
+    "url": "https://huggingface.co/tarn59/pixel_art_style_lora_z_image_turbo/resolve/0a5092d1619664d94a5a36784f92db84b3ae62bd/pixel_art_style_z_image_turbo.safetensors",
+    "sha256": "09b1b45ceed0202929bca528e51b50208d0160f4e9d2ba0f42cb7e739a43577f",
+    "size": 170128328
   }
 ]

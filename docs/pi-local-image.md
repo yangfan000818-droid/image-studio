@@ -33,12 +33,15 @@ Studio 的「画面风格」默认选原始模型。文生图和图生图每次�
 | 动漫人物 | `lyara` | 0.80 | Lyara LoRA，适合风格化动漫人物，自动添加 `lyara` |
 | 唯美CG建模 | `cg-portrait` | 0.70 | 人像写真 CG 人偶动漫，适合半写实 3D 数字人。人偶感过强时降低强度 |
 | 暗黑哥特 | `dark-gothic` | 0.70 | 高反差暗景与金属装饰，自动添加 `darkGothic` |
+| 真实人像写真 | `aw-portrait` | 0.70 | AWPortrait-Z，适合真实摄影人像、自然棚拍光和皮肤质感，不含触发词 |
+| 复古胶片色彩 | `technically-color` | 0.70 | 1960 年代电影胶片色调，色彩浓郁饱和、光影反差鲜明，自动添加 `t3chnic4lly` |
+| 复古像素画 | `pixel-art` | 0.70 | 像素画与游戏像素美术，自动添加 `Pixel art style.`（句点是触发词的一部分） |
 | 细节增强 | `detail` | 0.40 | Detailer，突出毛发、织物和表面纹理 |
 | 角色一致性 | `character` | 0.90 | Character Design Sheet，方图分三栏画同一人物的正、侧、背面。跨场景可用单人参考图辅助，仍需核对身份 |
 
 Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lora_scale`，强度大于 0 且最大为 1.5。省略两项即可关闭。服务按清单自动添加触发词，保存原始描述和变化后的 `effective_prompt`。补画沿用风格设置。查看 `GET /api/status` 的 `loras` 可知文件是否就位，生成时再核对完整 SHA-256。校验失败会中止该请求。
 
-八份权重约 1.33 GB，保存在 `models/loras/`。[清单](../script/loras.json) 固定来源版本、大小与校验值。在项目根目录运行 `.venv/bin/python -B -m script.install_loras --check` 可离线核验。新环境用 `.venv/bin/python -B -m script.install_loras` 安装全部，末尾加 ID 如 `ink-style anime` 可仅安装指定项。已有文件只校验，损坏时先将该文件移出目录再补装。
+十一份权重约 2.44 GB，保存在 `models/loras/`。[清单](../script/loras.json) 固定来源版本、大小与校验值。在项目根目录运行 `.venv/bin/python -B -m script.install_loras --check` 可离线核验。新环境用 `.venv/bin/python -B -m script.install_loras` 安装全部，末尾加 ID 如 `ink-style anime` 可仅安装指定项。已有文件只校验，损坏时先将该文件移出目录再补装。
 
 安装工具按区间下载，传输中断时在本次运行内重试，完整校验后才发布文件。收到生成请求时服务先预检，并在校验期间保留该请求的取消状态。取得生图排他锁后，服务用 macOS 的 `cp -cP` 在任务私有目录创建独立快照，核对快照的 SHA-256，再由 mflux 子进程以 `--low-ram --no-bake-lora` 按任务加载。子进程退出后清理快照。Qwen4 和 DFlash2 按下文的整组交接规则运行。
 

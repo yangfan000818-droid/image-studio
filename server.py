@@ -53,7 +53,8 @@ MAX_PENDING_CANCELLATIONS = 256
 TERMINAL_JOB_TTL = 600
 MAX_TERMINAL_JOBS = 256
 LORA_IDS = ('xianxia', 'detail', 'character', 'anime', 'lyara', 'ink-style',
-            'cg-portrait', 'dark-gothic')
+            'cg-portrait', 'dark-gothic', 'aw-portrait', 'technically-color',
+            'pixel-art')
 LORA_DIR = ROOT / 'models' / 'loras'
 LORA_MANIFEST = ROOT / 'script' / 'loras.json'
 LORA_MAX_SCALE = 1.5
