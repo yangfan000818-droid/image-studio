@@ -8,18 +8,26 @@
 | --- | --- |
 | `z_image_generate` | 传入 `prompt`，可选 `width`、`height`、`steps`、`seed`。返回任务 ID 和 PNG。 |
 | `z_image_edit` | 传入 `prompt`，从当前消息图片序号 `attachment`、项目内的 `image_path` 与历史图 `image_id` 中选一个。可传 `image_strength`，范围 0 到 1，默认 0.75，越高越接近参考图。 |
+| `z_image_canny` | 同样选一张原图。不传 `prompt` 则用 Qwen3-VL 按可选的 `instruction` 反推，再用同一张图做 Canny 生图。已有定稿可直接传 `prompt`。默认 `control_strength=0.85`、20 步，不使用原图保留度和 LoRA。 |
 | `z_image_vision` | 看图、识字、分析构图或反推提示词。图片来源同图生图，另传 `question`。当前消息第一张图片用 `attachment=1`。 |
-| `z_image_review` | 传入 `image_id`，返回历史 PNG、视觉报告和像素色相占比。可用 `review_prompt` 指定验收要求，省略时沿用原验收要求或原提示词。 |
-| `z_image_status` | 查看当前任务、可用 LoRA 和最近十条历史。 |
+| `z_image_review` | 传入 `image_id`，返回历史 PNG 和视觉报告。可用 `review_prompt` 指定验收要求，省略时沿用原验收要求或原提示词。 |
+| `z_image_status` | 查看当前任务、Canny 和看图是否可用、可用 LoRA 及最近十条历史。 |
 | `z_image_cancel` | 用 `id` 取消指定的活动任务。Pi 中断也会请求取消。 |
 
 项目技能 [z-image](../.pi/skills/z-image/SKILL.md) 支持从一句灵感写成完整提示词，也可精简旧稿、设计系列画面、按参考图改绘和复核成图。Pi 可自动选用技能，也可用 `/skill:z-image` 显式调用。说“只写提示词”时直接得到可粘贴的正文。说“画出来”时由扩展提交到 Studio。
 
+参考图出图时，**明确要求保留原貌或细节**（例如「只换衣服颜色，刘海和五官别动」），Pi 先用 `z_image_vision` 反推，再用同一张原图做普通图生图 `z_image_edit`。**没提保留原貌**则默认用 `z_image_canny` 反推加 Canny。用户明确指定模式时以指定为准；有定稿可跳过反推，要求先确认提示词时不生图。
+
 - `/skill:z-image 只写两版横幅插画提示词，天空邮局与白色信鸽，木刻版画和黏土定格各一版。`
 - `/skill:z-image 写一条竖版海报提示词，画面只有两行字“潮汐档案”和“TIDE / 07”，深色剪纸风格。`
 - `/skill:z-image 用上一张图改绘，保留拱桥和小船的位置，改成雪夜水墨，直接出图。`
-- `/skill:z-image 把上一张图的剑身改成宝蓝色，保留粉色花瓣，缺蓝时补画一次。`
+- `/skill:z-image 把上一张图的剑身改成宝蓝色，保留粉色花瓣。`
 - 附图后说「帮我看第一张图，分别判断剑刃和背景的颜色，再写一份还原画面的提示词」。
+- 附图后说「用 Canny 保留这张图的轮廓，让 Qwen3-VL 反推提示词，改成蓝色剪纸，512×512，直接出图」。若要先确认提示词，说「只反推提示词，先不要画」。
+
+同一条用户消息里，独立看图对同一来源只提交一次，换个问法也不重跑；重复提交相同生图参数，或用同一标准复核同一张历史图，也会被拦截。不同图片、不同参数和「看图 → 生图 → 复核」可以连续执行。每条消息最多尝试 8 项不同图片任务，重复任务、查询状态和取消不计入。在首次重复时留一次继续机会；再次重复或超限、且一批调用只剩被拦截的图片任务和状态查询时，Pi 尝试结束本轮循环。取消和其他工具不受影响。要重新看图或出图，另发一条消息。
+
+Pi 扩展的回归测试使用已安装的 Pi 1.11.0 加载工具，并模拟 Studio 与聊天模型响应，不调用实际模型：`PI_PACKAGE="$(npm root -g)/@earendil-works/pi-coding-agent" node --test tests/test_pi_canny.mjs`。
 
 ## 原生分辨率
 
@@ -68,15 +76,48 @@ Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lor
 
 Pi 文生图和图生图默认看图，`review_prompt` 描述验收标准，省略时采用生成提示词。传 `vision=false` 可跳过视觉模型。Studio 默认关闭「生成后视觉复核」，勾选后按原始画面描述验收，生成后在预览下方展开报告。视觉模型检查主体、数量、姿态、位置、颜色归属和文字等，报告包含 `verdict`、可见证据 `evidence` 和修正建议 `fix`。判定为 `pass`、`fail` 或 `uncertain`，模型缺失、超时或输出无效时，服务标为 `unavailable` 并保留成图。
 
-色相统计独立计算。传 `check_color="蓝"` 检查鲜明的主色，默认整图，也可用 `check_box=[40,20,60,80]` 按百分比指定左、上、右、下边界。色相范围有重叠，深暗、低饱和度像素可能被滤掉。蓝背景会计入蓝色占比，剑刃的颜色归属要结合视觉报告判断。
+如果本条消息中的出图或 `z_image_review` 已返回有效复核报告，Pi 会按成图 ID 拦截后续 `z_image_vision`，以及按已检查标准的重复复核（包括出图时已检查的默认标准），并提示复用报告，不请求 Studio。显式给出新标准的 `z_image_review`、未完成复核的图片、下一条用户消息中的重新检查不受影响。Pi 不再请求独立色相统计，也不按色相占比补画；Studio 的既有 API 字段不变。
 
-需要补画时，Pi 随首次请求提交不同的完整 `retry_prompt`。视觉明确判为 `fail` 或指定色相占比低于 0.1% 时，服务用备用提示词补画一次，沿用原始参考图、LoRA、尺寸、步数和指定种子，随机种子则重新抽取。两次都按同一标准复核。视觉结果为 `uncertain` 或 `unavailable` 时停止补画。只测颜色时按色相阈值判断。Studio 的复选框只启用复核。
+仅用户允许补画且开启视觉复核时，Pi 随首次请求提交不同的完整 `retry_prompt`。视觉明确判为 `fail` 时，服务用备用提示词补画一次，沿用原始参考图、LoRA、尺寸、步数和指定种子，随机种子则重新抽取。两次都按同一标准复核。视觉结果为 `uncertain` 或 `unavailable` 时停止补画。Studio 的复选框只启用复核。
 
 直接调用 `POST /api/generate` 时传入 `review_prompt` 启用视觉复核，按需传入 `retry_prompt`、`check_color` 和 `check_box`。独立看图用 `POST /api/vision`，传 `question` 和 `image_id` 或 `image_data`，可选 `client_id`。默认返回问答，传 `review=true` 可按问题中的要求做结构化审核。模型缺失时独立看图返回 503。两个接口均返回 202 和任务 ID，用 `GET /api/jobs/{id}` 跟踪，视觉阶段为 `reviewing`，完成后从 `vision.answer` 或 `vision.verdict` 读取结果。独立看图只在任务中返回答案，跳过图库写入。
 
 Studio 和 Pi 共用一个任务。额外的生图或看图请求返回 409。Studio 可以查看等待状态、采样进度和结果，或取消正在等待或运行的任务。图生图会跳过部分采样步骤，进度条按实际采样步数显示。结果保存在 `~/Pictures/Z-Image/<图片 ID>/`。首图的 `id` 用于全程查询与取消。补画成功后 `first` 存首图摘要，`result_id` 指向补画图，两张图分别进入历史，补画失败或取消时仍可查看首图。复用参数会清空当前参考图并恢复保留度，若要继续图生图需重新选择图片。
 
 服务只接收 PNG、JPEG、WebP 的 data URL，限制原始文件 12 MiB、解码后 16,777,216 像素。参考图经校验后转为任务私有临时目录中的 PNG。生成成功时先删除源图再发布结果，失败或取消时清理目录。取消会等待解码、子进程创建和进程组退出。提交中断按 `client_id` 补偿取消，提前到达的取消标记保留 30 秒，最多 256 条。已取消及失败的任务可按 ID 短期查询，缓存上限 256 条、有效期 10 分钟。
+
+## Studio API：Qwen3-VL 反推提示词，再用 Canny 生图
+
+在 Pi 里由 `z_image_canny` 串行执行下列两个 API 调用；已启动的会话用 `/reload` 加载新工具。Studio 网页没有新增控件，不需要 ComfyUI。Canny 控制轮廓，不沿用原图像素；普通图生图仍使用「原图保留度」。
+
+1. 用参考图的 `image_data` 调 `POST /api/vision`（不要传 `review=true`）。`question` 可用：「只根据可见内容，写一段可直接用于生图的正向提示词，描述主体、材质、相对位置、构图、光线与色调。只输出提示词。」轮询 `GET /api/jobs/{id}`，任务 `done` 后读取 `vision.answer`，核对或改写提示词。
+2. 用同一张原图和确认后的提示词调 `POST /api/generate`。例如 `{"prompt":"蓝色剪纸帆船，暖白色背景","image_data":"<原图 data URL>","control":"canny","control_strength":0.85,"width":768,"height":1024,"seed":42}`。不传 `image_strength` 或 LoRA。服务将参考图居中裁切到目标比例，mflux 从原图提取边缘；不是上传预先提取的边缘图。
+3. 等待成图并查看 `/images/{id}/image.png`。`control_strength` 默认为 `0.85`，范围 0–1；`0` 仍走同一 Union 模型，但不施加边缘约束，适合固定提示词、种子、尺寸和步数做对照。Canny 默认 20 步，普通 Turbo 仍是 9 步。成图参数记录模式、权重名与强度，不保留上传的参考图。
+
+查看 `GET /api/status` 的 `capabilities.controlnet_canny`。Canny 需要 mflux 0.25.0 的 `mflux-generate-z-image-controlnet`、OpenCV 和约 8.2 GB 的 Union 2.1 Q4 模型。在项目根目录执行下面的命令，将固定版本下载到新目录，完整校验后才移入 `models/`；不会覆盖已有权重目录。
+
+```sh
+stage=$(mktemp -d "${TMPDIR:-/tmp}/studio-union-q4.XXXXXXXX") &&
+  HF_HUB_DISABLE_TELEMETRY=1 .venv/bin/python -B - "$stage" <<'PY'
+import sys
+from pathlib import Path
+from huggingface_hub import snapshot_download
+from script.controlnet import FILES, MODEL, REVISION, check_weights
+
+stage = Path(sys.argv[1])
+local = Path('models') / MODEL
+if local.exists() or local.is_symlink() or local.parent.is_symlink() or not local.parent.is_dir():
+    raise SystemExit('本地模型目录已存在，或 models/ 不是普通目录')
+snapshot_download(repo_id=f'mflux-community/{MODEL}', revision=REVISION,
+                  local_dir=stage, allow_patterns=list(FILES), token=False, max_workers=3)
+check_weights(stage)
+if local.exists() or local.is_symlink():
+    raise SystemExit('本地模型目录已存在，不覆盖')
+stage.rename(local)
+PY
+```
+
+服务在提交时拒绝未安装的 Canny 模式（503），生成前创建 APFS 权重快照并核对 SHA-256，不回退到普通图生图，也不在线下载权重。看图和生成仍分别使用 Studio 的任务与内存锁；Pi 中断时取消当前阶段。若要人工确认，先调用独立看图，确认后以 `prompt` 调用 `z_image_canny`；确认期间不占锁。
 
 ## 安装独立视觉模型
 

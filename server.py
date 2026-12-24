@@ -9,15 +9,18 @@ import math
 import os
 import re
 import secrets
+import shutil
 import signal
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import warnings
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Literal
 
@@ -27,16 +30,17 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageChops, ImageOps
+from PIL import Image, ImageChops, ImageMath, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from script import vision
+from script import controlnet, vision
 from script.render_admission import DRAFT_ID, PROTOCOL
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_MODEL = 'z-image-turbo'
 MODEL = dict(name='Z-Image-Turbo', precision='BF16', quantization=None, steps=9, cli='mflux-generate-z-image-turbo')
+CONTROLNET_WEIGHTS = ROOT / 'models' / controlnet.MODEL
 OUTPUT = Path.home() / 'Pictures/Z-Image'
 OMLX = Path.home() / '.omlx'
 ID_PATTERN = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}')
@@ -96,12 +100,27 @@ class Settings(Prompt, ImageInput):
     steps: int = Field(default=MODEL['steps'], ge=1, le=20)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
     image_strength: float = Field(default=0.75, ge=0, le=1)
+    control: Literal['canny'] | None = None
+    control_strength: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     lora: str | None = Field(default=None, max_length=64)
     lora_scale: float | None = Field(default=None, ge=0, le=LORA_MAX_SCALE, allow_inf_nan=False)
     review_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
     retry_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
     check_color: str | None = Field(default=None, pattern='^[红橙金黄绿青蓝紫粉]$')
     check_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
+
+    @model_validator(mode='after')
+    def check_control(self):
+        if self.control is None:
+            if self.control_strength is not None:
+                raise ValueError('指定 control_strength 时必须同时指定 control')
+        elif self.image_data is None:
+            raise ValueError('Canny 控制需要提供参考图')
+        elif 'image_strength' in self.model_fields_set:
+            raise ValueError('Canny 控制不使用原图保留度，请指定 control_strength')
+        elif self.lora is not None or self.lora_scale is not None:
+            raise ValueError('Canny 控制模式暂不支持 LoRA')
+        return self
 
     @model_validator(mode='after')
     def check_review(self):
@@ -330,13 +349,25 @@ async def prepare_lora_job(job, folder):
     return path, float(scale), effective
 
 
+def controlnet_cli():
+    return Path(sys.executable).parent / controlnet.CLI
+
+
+def canny_available():
+    return (os.access(controlnet_cli(), os.X_OK) and find_spec('cv2') is not None
+            and controlnet.installed(CONTROLNET_WEIGHTS))
+
+
 def build_render_args(job, folder, cli, weights, lora_path=None, lora_scale=None):
-    args = [str(cli), '--model', str(weights), '--base-model', job['model'],
+    base_model = controlnet.BASE_MODEL if job.get('control') == 'canny' else job['model']
+    args = [str(cli), '--model', str(weights), '--base-model', base_model,
             '--low-ram', '--no-exif', '--prompt', '-', '--output', str(folder / 'image.png')]
     if lora_path is not None:
         # Apply the low-rank matrices at runtime instead of merging a second set of dense weights.
         args.extend(['--lora', str(lora_path), str(lora_scale), '--no-bake-lora'])
-    if job.get('mode') == 'image-to-image':
+    if job.get('control') == 'canny':
+        args.extend(['--control', f"canny:{folder / 'source.png'}:{job['control_strength']}"])
+    elif job.get('mode') == 'image-to-image':
         args.extend(['--image', str(folder / 'source.png'), str(job['image_strength'])])
     for name in ('seed', 'width', 'height', 'steps'):
         args.extend(['--' + name, str(job[name])])
@@ -563,7 +594,7 @@ def loaded_model_ids(status):
     return loaded
 
 
-def decode_source_image(data_url, folder):
+def decode_source_image(data_url, folder, control_size=None):
     match = re.fullmatch(r'data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})', data_url)
     if not match:
         raise ValueError('源图必须是 PNG、JPEG 或 WebP data URL')
@@ -592,7 +623,24 @@ def decode_source_image(data_url, folder):
                     raise ValueError('源图像素数超过 16,777,216')
                 source.load()
                 has_alpha = source.mode in ('RGBA', 'LA') or 'transparency' in source.info
-                source.convert('RGBA' if has_alpha else 'RGB').save(folder / 'source.png', format='PNG')
+                if control_size is None:
+                    source = source.convert('RGBA' if has_alpha else 'RGB')
+                else:
+                    # Pillow clips 16-bit grayscale on a direct RGB conversion.
+                    if source.mode.startswith('I;16'):
+                        grey = source.convert('I')
+                        transparent = source.info.get('transparency')
+                        source = grey.point(lambda value: value * (255 / 65535)).convert('L')
+                        if isinstance(transparent, int):
+                            source.putalpha(ImageMath.lambda_eval(
+                                lambda p: (p['grey'] != p['key']) * 255,
+                                grey=grey, key=transparent).convert('L'))
+                    # Crop to the output aspect ratio rather than letting mflux stretch the image.
+                    source = ImageOps.fit(source.convert('RGBA' if has_alpha else 'RGB'), control_size,
+                                          Image.Resampling.LANCZOS)
+                    if has_alpha:
+                        source = Image.alpha_composite(Image.new('RGBA', control_size, 'white'), source).convert('RGB')
+                source.save(folder / 'source.png', format='PNG')
     except (OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
         raise ValueError('无法安全解码源图') from exc
     return width, height
@@ -721,9 +769,23 @@ async def run_vision(path, question, review, lock):
 
 
 async def render(job, folder, lock):
-    model_id = job['model']
-    cli = Path(sys.executable).parent / MODEL['cli']
-    weights = ROOT / 'models' / f"{model_id}-mflux-{MODEL['precision'].lower()}"
+    is_canny = job.get('control') == 'canny'
+    if is_canny:
+        cli, weights = controlnet_cli(), folder / 'union'
+        stop = threading.Event()
+        check = asyncio.create_task(asyncio.to_thread(controlnet.snapshot, CONTROLNET_WEIGHTS, weights, stop))
+        try:
+            await asyncio.shield(check)
+        except asyncio.CancelledError:
+            stop.set()
+            try:
+                await await_task_with_cancel(check)
+            except controlnet.WeightsError:
+                pass  # The request was cancelled while checking the snapshot.
+            raise
+    else:
+        cli = Path(sys.executable).parent / MODEL['cli']
+        weights = ROOT / 'models' / f"{job['model']}-mflux-{MODEL['precision'].lower()}"
     lora = await prepare_lora_job(job, folder)
     lora_path, lora_scale, prompt = lora if lora else (None, None, job['prompt'])
     args = build_render_args(job, folder, cli, weights, lora_path, lora_scale)
@@ -751,6 +813,8 @@ async def render(job, folder, lock):
     job['step'] = job['steps']
     if lora_path is not None:
         lora_path.unlink()
+    if is_canny:
+        shutil.rmtree(weights)
 
 
 async def wait_for_process_group(process_group, timeout):
@@ -844,13 +908,14 @@ async def generate(job, source_data=None, retry=None):
             folder = Path(folder)
             if source_data is not None:
                 job['state'] = 'preparing'
+                control_size = (job['width'], job['height']) if job.get('control') == 'canny' else None
                 source_task = asyncio.create_task(asyncio.to_thread(
-                    decode_source_image, source_data, folder))
+                    decode_source_image, source_data, folder, control_size))
                 source_size, source_cancelled = await await_task_with_cancel(source_task)
                 if source_cancelled:
                     raise asyncio.CancelledError
                 job['source_width'], job['source_height'] = source_size
-                job['mode'] = 'image-to-image'
+                job['mode'] = 'controlnet' if control_size is not None else 'image-to-image'
                 source_data = None
             else:
                 job['mode'] = 'text-to-image'
@@ -893,6 +958,10 @@ async def generate(job, source_data=None, retry=None):
     except LoraError as exc:
         logging.error('LoRA preparation failed: %s', exc)
         job.update(state='error', message=str(exc))
+        remember_terminal_job(job)
+    except controlnet.WeightsError as exc:
+        logging.warning('ControlNet weight check failed: %s', exc)
+        job.update(state='error', message='Canny ControlNet 权重校验失败，请重新核对本地模型。')
         remember_terminal_job(job)
     except Exception:
         logging.exception('Image generation failed')
@@ -1039,7 +1108,8 @@ async def status():
             'default_model': DEFAULT_MODEL, 'history_revision': app.state.history_revision,
             'models': {DEFAULT_MODEL: MODEL},
             'loras': lora_status_entries(),
-            'capabilities': {'image_to_image': True, 'client_cancellation': True, 'history_revision': True,
+            'capabilities': {'image_to_image': True, 'controlnet_canny': canny_available(),
+                             'client_cancellation': True, 'history_revision': True,
                              'vision': vision.installed(), 'vision_model': vision.MODEL}}
 
 
@@ -1148,6 +1218,8 @@ async def start(settings: Settings):
     # Keep in-flight cancellation distinct from the expiring pre-arrival markers.
     async with app.state.control_lock:
         check_submission(settings)
+        if settings.control == 'canny' and not canny_available():
+            raise HTTPException(503, 'Canny ControlNet 不可用，请检查本地 Union 2.1 Q4 权重和 mflux 的 OpenCV 支持。')
         submission = {'client_id': settings.client_id, 'cancelled': False}
         app.state.submission = submission
     try:
@@ -1169,6 +1241,13 @@ async def start(settings: Settings):
     job = dict(id=new_job_id(), state='queued', step=0, created=int(time.time()),
                **settings.model_dump(exclude=private, exclude_none=True),
                **lora_fields)
+    if settings.control == 'canny':
+        job.pop('image_strength', None)
+        job['control_model'] = controlnet.MODEL
+        if settings.control_strength is None:
+            job['control_strength'] = controlnet.STRENGTH
+        if 'steps' not in settings.model_fields_set:
+            job['steps'] = controlnet.STEPS
     if settings.seed is None:
         job['seed'] = secrets.randbits(32)
     app.state.job = job
