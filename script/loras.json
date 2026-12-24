@@ -99,17 +99,6 @@
     "size": 680326944
   },
   {
-    "id": "technically-color",
-    "name": "复古胶片色彩",
-    "file": "technically-color.safetensors",
-    "scale": 0.7,
-    "trigger": "t3chnic4lly",
-    "hint": "适合 1960 年代电影胶片色调，色彩浓郁饱和、光影反差鲜明，带轻微辉光。写清年代、场景与光线，颜色过艳时降低强度。",
-    "url": "https://huggingface.co/renderartist/Technically-Color-Z-Image-Turbo/resolve/193838d6d10d552514d51105fa1c07e4a7bbd7e6/Technically_Color_Z_Image_Turbo_v1_renderartist_2000.safetensors",
-    "sha256": "650539cfed33adc2b611968c8cd2bb35c269bb8b1acfbfd58eed2c8978d1c55e",
-    "size": 255161456
-  },
-  {
     "id": "pixel-art",
     "name": "复古像素画",
     "file": "pixel-art.safetensors",
