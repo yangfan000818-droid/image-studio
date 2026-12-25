@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 import httpx
-from PIL import Image
+from PIL import Image, ImageCms
 from pydantic import ValidationError
 
 import server
@@ -641,3 +641,69 @@ class ControlNetWeightsTests(unittest.TestCase):
             shard.rename(root / 'real.safetensors')
             shard.symlink_to(root / 'real.safetensors')
             self.assertFalse(controlnet.installed(root))
+
+
+class SourceImageNormalizationTests(unittest.TestCase):
+    def test_transparent_images_flatten_onto_white_for_all_modes(self):
+        transparent = Image.new('RGBA', (32, 32), (0, 0, 0, 0))
+        transparent.paste((0, 0, 0, 255), (8, 8, 24, 24))
+        dirty = Image.new('RGBA', (32, 32), (255, 0, 0, 0))
+        dirty.paste((0, 0, 0, 255), (8, 8, 24, 24))
+        for name, image in (('transparent-black', transparent), ('dirty-red', dirty)):
+            with self.subTest(image=name):
+                url = data_url(image)
+                normalized, width, height = server.normalize_source_image(url)
+                self.assertEqual((normalized.mode, normalized.size, width, height),
+                                 ('RGB', (32, 32), 32, 32))
+                self.assertEqual(normalized.getpixel((0, 0)), (255, 255, 255))
+                self.assertEqual(normalized.getpixel((16, 16)), (0, 0, 0))
+                fitted, _, _ = server.normalize_source_image(url, (32, 32))
+                self.assertEqual(fitted.mode, 'RGB')
+                self.assertEqual(fitted.getpixel((0, 0)), (255, 255, 255))
+                self.assertEqual(fitted.getpixel((16, 16)), (0, 0, 0))
+
+    def test_palette_alpha_image_flattens_onto_white(self):
+        palette = Image.new('P', (32, 32), 0)
+        palette.putpalette([255, 0, 0, 0, 0, 0] + [0] * 762)
+        palette.info['transparency'] = 0
+        palette.putpixel((16, 16), 1)
+        pa = palette.convert('PA')
+        pa.format = 'PNG'
+        url = data_url(Image.new('RGB', (32, 32), 'white'))
+        with mock.patch.object(server.Image, 'open', return_value=pa):
+            normalized, width, height = server.normalize_source_image(url)
+        self.assertEqual((normalized.mode, normalized.size, width, height),
+                         ('RGB', (32, 32), 32, 32))
+        self.assertEqual(normalized.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(normalized.getpixel((16, 16)), (0, 0, 0))
+
+    def test_sixteen_bit_grayscale_keeps_midtones_without_control_crop(self):
+        image = Image.new('I;16', (64, 32), 1000)
+        image.paste(Image.new('I;16', (32, 32), 60000), (32, 0))
+        for options in ({}, {'transparency': 1000}):
+            with self.subTest(options=options):
+                url = data_url(image, **options)
+                normalized, width, height = server.normalize_source_image(url)
+                self.assertEqual((normalized.mode, normalized.size, width, height),
+                                 ('RGB', (64, 32), 64, 32))
+                left = normalized.getpixel((5, 16))
+                right = normalized.getpixel((50, 16))
+                if options:
+                    self.assertEqual(left, (255, 255, 255))
+                else:
+                    self.assertLess(max(left), 50)
+                self.assertTrue(all(220 <= channel <= 245 for channel in right))
+                self.assertNotEqual(right, (255, 255, 255))
+
+    def test_icc_profiles_convert_or_fall_back_without_breaking_decode(self):
+        image = Image.new('RGB', (16, 16), (10, 20, 30))
+        srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+        for name, profile in (('invalid', b'not-an-icc-profile'), ('srgb', srgb)):
+            with self.subTest(profile=name):
+                url = data_url(image, icc_profile=profile)
+                normalized, width, height = server.normalize_source_image(url)
+                self.assertEqual((normalized.mode, normalized.size, width, height),
+                                 ('RGB', (16, 16), 16, 16))
+                pixel = normalized.getpixel((0, 0))
+                for channel, expected in zip(pixel, (10, 20, 30)):
+                    self.assertLessEqual(abs(channel - expected), 1)

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { mkdtemp, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, test } from "node:test";
@@ -22,11 +22,18 @@ const ready = { capabilities: { vision: true, controlnet_canny: true } };
 let tools;
 let runner;
 let message;
+let validateToolArguments;
 
 before(async () => {
-	const [{ loadExtensions }, { ExtensionRunner, SessionManager, wrapRegisteredTool }] = await Promise.all([
+	const [
+		{ loadExtensions },
+		{ ExtensionRunner, SessionManager, wrapRegisteredTool },
+		{ validateToolArguments: validate },
+	] = await Promise.all([
 		fromPi("core/extensions/loader.js"), fromPi("index.js"),
+		import(pathToFileURL(join(pkg, "node_modules/@earendil-works/pi-ai/dist/index.js")).href),
 	]);
+	validateToolArguments = validate;
 	const loaded = await loadExtensions([extension], cwd);
 	assert.deepEqual(loaded.errors, []);
 	const history = SessionManager.inMemory(cwd);
@@ -64,6 +71,14 @@ function imageReply(id = renderId) {
 	return {
 		[`/images/${id}/image.png`]: () => new Response(Buffer.from(image, "base64"), {
 			headers: { "content-type": "image/png" },
+		}),
+	};
+}
+
+function pngReply(id = renderId, contentLength = 14 * 1024 * 1024) {
+	return {
+		[`/images/${id}/image.png`]: () => new Response(Buffer.from(image, "base64"), {
+			headers: { "content-type": "image/png", "content-length": String(contentLength) },
 		}),
 	};
 }
@@ -522,4 +537,236 @@ test("Pi caps distinct operations for one user message but still allows cancella
 	assert.equal(results.find(message => message.toolName === "z_image_cancel").isError, false);
 	assert.match(results.at(-1).content[0].text, /已停止重复图片调用.*8 项不同图片任务的上限/);
 	assert.equal(faux.getPendingResponseCount(), 1);
+});
+
+test("a missing job fails immediately without retry, cancel, or a misleading status error", async t => {
+	const calls = studio(t, {
+		"/api/generate": { ...renderJob, state: "queued" },
+		[`/api/jobs/${renderId}`]: () => Response.json({ detail: "找不到该任务" }, { status: 404 }),
+	});
+	await assert.rejects(tools.get("z_image_generate").execute("missing-job", { prompt, vision: false }), /找不到生成任务/);
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate", `/api/jobs/${renderId}`]);
+});
+
+test("FastAPI validation errors list up to three field names and messages", async t => {
+	const calls = studio(t, {
+		"/api/generate": () => Response.json({ detail: [
+			{ loc: ["body", "control_strength"], msg: "Extra inputs are not permitted", type: "extra_forbidden" },
+			{ loc: ["body", "prompt"], msg: "Field required", type: "missing" },
+			{ loc: ["body", "seed"], msg: "Input should be a valid integer", type: "int_parsing" },
+			{ loc: ["body", "width"], msg: "Fourth error is omitted", type: "ignored" },
+		] }, { status: 422 }),
+	});
+	await assert.rejects(tools.get("z_image_edit").execute("validation-test", { attachment: 1, prompt }), error => {
+		assert.match(error.message, /^参数校验失败：/);
+		assert.match(error.message, /control_strength Extra inputs are not permitted/);
+		assert.match(error.message, /prompt Field required/);
+		assert.match(error.message, /seed Input should be a valid integer/);
+		assert.doesNotMatch(error.message, /Fourth error is omitted/);
+		assert.doesNotMatch(error.message, /Z-Image 服务返回 422/);
+		return true;
+	});
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate"]);
+});
+
+test("a network failure points to the local service without cancelling a new job", async t => {
+	const calls = studio(t, { "/api/generate": () => { throw new TypeError("fetch failed"); } });
+	await assert.rejects(tools.get("z_image_generate").execute("network-test", { prompt, vision: false }), error => {
+		assert.match(error.message, /7860/);
+		assert.match(error.message, /\.\/start\.command/);
+		return true;
+	});
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate"]);
+});
+
+test("a submit timeout cancels the client and reports the timeout", async t => {
+	const calls = [];
+	t.mock.method(globalThis, "fetch", async (url, init = {}) => {
+		const endpoint = new URL(url).pathname;
+		calls.push({ endpoint, body: init.body && JSON.parse(init.body) });
+		if (endpoint === "/api/generate") throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+		return Response.json({ state: "cancelled" });
+	});
+	await assert.rejects(tools.get("z_image_edit").execute("submit-timeout", { attachment: 1, prompt }),
+		/提交任务超时，已请求取消，请在 7860 查看状态/);
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate", `/api/cancel-by-client/${calls[0].body.client_id}`]);
+});
+
+test("poll timeouts retry three times, cancel the job, and never masquerade as an invalid response", async t => {
+	const calls = studio(t, {
+		"/api/generate": { ...renderJob, state: "queued" },
+		[`/api/jobs/${renderId}`]: () => Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
+		[`/api/cancel/${renderId}`]: { ...renderJob, state: "cancelled" },
+	});
+	await assert.rejects(tools.get("z_image_generate").execute("poll-timeout", { prompt, vision: false }), error => {
+		assert.match(error.message, /暂时无法跟踪/);
+		assert.doesNotMatch(error.message, /响应无效/);
+		return true;
+	});
+	assert.deepEqual(calls.map(call => call.endpoint), [
+		"/api/generate", `/api/jobs/${renderId}`, `/api/jobs/${renderId}`, `/api/jobs/${renderId}`, `/api/cancel/${renderId}`,
+	]);
+});
+
+test("a persistent 500 during polling retries three times and reports the last HTTP error", async t => {
+	const calls = studio(t, {
+		"/api/generate": { ...renderJob, state: "queued" },
+		[`/api/jobs/${renderId}`]: () => Response.json({ detail: "内部渲染失败" }, { status: 500 }),
+		[`/api/cancel/${renderId}`]: { ...renderJob, state: "cancelled" },
+	});
+	await assert.rejects(tools.get("z_image_generate").execute("poll-500", { prompt, vision: false }), error => {
+		assert.match(error.message, /暂时无法跟踪/);
+		assert.match(error.message, /HTTP 500/);
+		assert.match(error.message, /内部渲染失败/);
+		return true;
+	});
+	assert.deepEqual(calls.map(call => call.endpoint), [
+		"/api/generate", `/api/jobs/${renderId}`, `/api/jobs/${renderId}`, `/api/jobs/${renderId}`, `/api/cancel/${renderId}`,
+	]);
+});
+
+test("a 2K preview above 12 MiB still loads for a finished generation", async t => {
+	const calls = studio(t, {
+		"/api/generate": renderJob, [`/api/jobs/${renderId}`]: renderJob, ...pngReply(renderId, 14 * 1024 * 1024),
+	});
+	const result = await tools.get("z_image_generate").execute("large-preview", { prompt, vision: false });
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate", `/api/jobs/${renderId}`, `/images/${renderId}/image.png`]);
+	assert.deepEqual(result.content.at(-1), { type: "image", data: image, mimeType: "image/png" });
+	assert.doesNotMatch(result.content[0].text, /预览未能载入/);
+});
+
+test("image_id sources still reject images above 12 MiB", async t => {
+	const calls = studio(t, { ...pngReply(renderId, 14 * 1024 * 1024) });
+	await assert.rejects(tools.get("z_image_edit").execute("large-source", { image_id: renderId, prompt }), /12 MiB/);
+	assert.deepEqual(calls.map(call => call.endpoint), [`/images/${renderId}/image.png`]);
+});
+
+test("a preview above 24 MiB degrades gracefully and keeps the finished results", async t => {
+	const finished = {
+		...renderJob, result_id: renderId, vision: { verdict: "pass", evidence: "有两张帆。", fix: "" },
+	};
+	const calls = studio(t, {
+		"/api/generate": finished, [`/api/jobs/${renderId}`]: finished, ...pngReply(renderId, 25 * 1024 * 1024),
+	});
+	const result = await tools.get("z_image_generate").execute("too-large-preview", { prompt, vision: false });
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate", `/api/jobs/${renderId}`, `/images/${renderId}/image.png`]);
+	assert.equal(result.content.some(part => part.type === "image"), false);
+	assert.match(result.content[0].text, new RegExp(`已生成 ${renderId}.*http://127\\.0\\.0\\.1:7860/images/${renderId}/image\\.png`));
+	assert.match(result.content[0].text, /成图预览未能载入，请通过上方链接查看原图/);
+	assert.match(result.content[0].text, /视觉复核 · 符合：有两张帆。/);
+	assert.deepEqual(result.details, finished);
+});
+
+test("a failed review preview still runs the vision check unless vision is disabled", async t => {
+	const reviewed = { ...visionJob, vision: { verdict: "pass", evidence: "核对完成。", fix: "" } };
+	const broken = () => Response.json({ detail: "预览失败" }, { status: 500 });
+	const calls = studio(t, {
+		[`/images/${renderId}/image.png`]: broken,
+		"/api/vision": reviewed, [`/api/jobs/${visionId}`]: reviewed,
+	});
+	const result = await tools.get("z_image_review").execute("review-no-preview", { image_id: renderId, review_prompt: "  核对。  " });
+	assert.deepEqual(calls.map(call => call.endpoint), [`/images/${renderId}/image.png`, "/api/vision", `/api/jobs/${visionId}`]);
+	assert.equal(calls[1].body.question, "核对。");
+	assert.equal(result.content.some(part => part.type === "image"), false);
+	assert.match(result.content[0].text, new RegExp(`成图预览未能载入，请查看 http://127\\.0\\.0\\.1:7860/images/${renderId}/image\\.png`));
+	assert.equal(result.details.image_id, renderId);
+	assert.equal(result.details.review_prompt, "核对。");
+	assert.deepEqual(result.details.vision, reviewed.vision);
+
+	await assert.rejects(tools.get("z_image_review").execute("review-no-vision", { image_id: renderId, vision: false }), /生成图片读取失败/);
+});
+
+test("generation submits the trimmed review prompt", async t => {
+	const calls = studio(t, {
+		"/api/generate": renderJob, [`/api/jobs/${renderId}`]: renderJob, ...imageReply(),
+	});
+	await tools.get("z_image_generate").execute("trimmed-review", { prompt, review_prompt: "  核对帆船。  " });
+	assert.equal(calls[0].body.review_prompt, "核对帆船。");
+});
+
+test("blank review prompts are rejected before fetching the image", async t => {
+	const calls = studio(t, {});
+	await assert.rejects(tools.get("z_image_review").execute("blank-review", { image_id: renderId, review_prompt: " \t " }),
+		/review_prompt 不能为空/);
+	assert.deepEqual(calls, []);
+});
+
+test("tool schemas reject unknown parameters and generate omits image-only fields", () => {
+	const generate = tools.get("z_image_generate").parameters;
+	const edit = tools.get("z_image_edit").parameters;
+	for (const key of ["image_path", "image_id", "attachment", "image_strength"]) {
+		assert.ok(!Object.hasOwn(generate.properties, key), `generate should omit ${key}`);
+		assert.ok(Object.hasOwn(edit.properties, key), `edit should include ${key}`);
+	}
+	for (const name of ["z_image_generate", "z_image_edit", "z_image_canny", "z_image_vision", "z_image_review", "z_image_status", "z_image_cancel"]) {
+		assert.equal(tools.get(name).parameters.additionalProperties, false, name);
+	}
+	for (const name of ["z_image_generate", "z_image_edit", "z_image_canny"]) {
+		assert.equal(tools.get(name).parameters.properties.group.pattern, "^[^\\x00-\\x1f\\x7f]+$", name);
+	}
+	const call = (name, args) => ({ type: "toolCall", id: "schema-test", name, arguments: args });
+	assert.throws(() => validateToolArguments(tools.get("z_image_generate"), call("z_image_generate", { prompt, control_strength: 0.5 })));
+	assert.throws(() => validateToolArguments(tools.get("z_image_generate"), call("z_image_generate", { prompt, image_path: "source.png" })));
+	assert.throws(() => validateToolArguments(tools.get("z_image_edit"), call("z_image_edit", { prompt, control_strength: 0.5 })));
+	assert.doesNotThrow(() => validateToolArguments(tools.get("z_image_generate"), call("z_image_generate", { prompt })));
+	assert.doesNotThrow(() => validateToolArguments(tools.get("z_image_edit"), call("z_image_edit", { prompt, attachment: 1 })));
+});
+
+test("generation prechecks prompt, review prompt, group, and explicit vision availability before inference", async t => {
+	const calls = studio(t, { "/api/status": { capabilities: { vision: false } } });
+	await assert.rejects(tools.get("z_image_generate").execute("blank-prompt", { prompt: " \t ", vision: false }), /prompt 不能为空/);
+	await assert.rejects(tools.get("z_image_generate").execute("blank-review", { prompt, review_prompt: "  " }), /review_prompt 不能为空/);
+	await assert.rejects(tools.get("z_image_generate").execute("bad-group", { prompt, vision: false, group: "a\ngroup" }),
+		/group 不能包含控制字符/);
+	assert.deepEqual(calls, []);
+	await assert.rejects(tools.get("z_image_generate").execute("no-vision", { prompt, vision: true }), /视觉复核/);
+	assert.deepEqual(calls.map(call => call.endpoint), ["/api/status"]);
+});
+
+test("canny rejects invalid groups before any request and sends the trimmed group", async t => {
+	const calls = studio(t, {
+		"/api/status": { capabilities: { controlnet_canny: true, vision: false } },
+		"/api/generate": renderJob, [`/api/jobs/${renderId}`]: renderJob, ...imageReply(),
+	});
+	await assert.rejects(canny({ attachment: 1, prompt, group: " \t " }), /group 不能为空/);
+	await assert.rejects(canny({ attachment: 1, prompt, group: "帆船\x01" }), /group 不能包含控制字符/);
+	await assert.rejects(canny({ attachment: 1, prompt, group: "帆船\x7f" }), /group 不能包含控制字符/);
+	assert.deepEqual(calls, []);
+	await canny({ attachment: 1, prompt, group: "  剪纸组  " });
+	assert.equal(calls.find(call => call.endpoint === "/api/generate").body.group, "剪纸组");
+});
+
+test("a blank vision question is rejected before fetching the source", async t => {
+	const calls = studio(t, {});
+	await assert.rejects(tools.get("z_image_vision").execute("blank-question", { attachment: 1, question: " \n " }),
+		/question 不能为空/);
+	assert.deepEqual(calls, []);
+});
+
+test("image paths cannot escape the project directory", async t => {
+	const base = await mkdtemp(join(tmpdir(), "pi-image-escape-test-"));
+	const projectDir = join(base, "project");
+	await mkdir(projectDir);
+	await writeFile(join(base, "outside.png"), Buffer.from(image, "base64"));
+	await symlink(join(base, "outside.png"), join(projectDir, "escape.png"));
+	t.after(async () => {
+		await unlink(join(projectDir, "escape.png"));
+		await unlink(join(base, "outside.png"));
+		await rmdir(projectDir);
+		await rmdir(base);
+	});
+	const calls = studio(t, {});
+	const { session, faux, ask, reply, call } = await scriptedSession(t, projectDir);
+	faux.setResponses([
+		reply([
+			call("z_image_vision", { image_path: "../outside.png", question: "看图。" }),
+			call("z_image_vision", { image_path: "escape.png", question: "再看这张。" }),
+		]),
+		reply("路径被拒绝。"),
+	]);
+	await ask("读取项目外的图。", 0);
+	assert.deepEqual(calls, []);
+	const results = session.messages.filter(message => message.role === "toolResult");
+	assert.deepEqual(results.map(message => message.isError), [true, true]);
+	for (const result of results) assert.match(result.content[0].text, /源图必须位于当前 Pi 项目目录内/);
 });

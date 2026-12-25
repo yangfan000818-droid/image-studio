@@ -2,8 +2,10 @@ import asyncio
 import base64
 import fcntl
 import io
+import json
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +14,7 @@ import httpx
 from PIL import Image
 
 import server
+from script import vision as vision_worker
 
 
 def source_image():
@@ -257,6 +260,85 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.admit.assert_not_called()
         self.assertEqual((await self.generate())['state'], 'done')
 
+    async def test_vision_worker_noise_on_stderr_does_not_corrupt_json_stdout(self):
+        script = self.root / 'script'
+        script.mkdir()
+        (script / 'vision.py').write_text("""import json, sys
+request = json.load(sys.stdin)
+if request['review']:
+    result = {'evidence': 'visible cup', 'verdict': 'pass', 'fix': ''}
+else:
+    result = {'answer': 'a cup'}
+sys.stderr.write('library warning noise\\n')
+print(json.dumps(result))
+""")
+        with mock.patch.object(server, 'ROOT', self.root), \
+                mock.patch.object(server.vision, 'PYTHON', sys.executable):
+            with server.render_lock_file() as lock:
+                plain = await server.run_vision(self.root / 'image.png', 'what?', False, lock)
+                review = await server.run_vision(self.root / 'image.png', 'what?', True, lock)
+        self.assertEqual(plain['answer'], 'a cup')
+        self.assertEqual(review['verdict'], 'pass')
+        self.assertEqual(review['evidence'], 'visible cup')
+
+    async def test_vision_worker_failure_codes_map_to_safe_user_messages(self):
+        script = self.root / 'script'
+        script.mkdir()
+        question = 'SECRET_QUESTION_73c9'
+        answer = 'SECRET_ANSWER_51ab'
+        expected = {
+            'memory_pressure': '系统内存压力较高，请稍后重试看图。',
+            'truncated': '视觉模型输出过长被截断，请精简问题或改用更具体的描述后重试。',
+        }
+        for code, message in expected.items():
+            with self.subTest(code=code):
+                (script / 'vision.py').write_text(
+                    "import json, sys\n"
+                    "request = json.load(sys.stdin)\n"
+                    "answer = %r\n"
+                    "sys.stderr.write('noise ' + request['question'] + '\\n')\n"
+                    "sys.stderr.write('VISION_ERROR:%s:failed q=' + request['question']"
+                    " + ' a=' + answer + '\\n')\n"
+                    "sys.stdout.write(answer)\n"
+                    "sys.exit(1)\n" % (answer, code))
+                with mock.patch.object(server, 'ROOT', self.root), \
+                        mock.patch.object(server.vision, 'PYTHON', sys.executable), \
+                        self.assertLogs(level='WARNING') as logs:
+                    response = await self.client.post('/api/vision', json={
+                        'image_data': source_image(), 'question': question})
+                    self.assertEqual(response.status_code, 202)
+                    await server.app.state.worker
+                    result = (await self.client.get('/api/jobs/' + response.json()['id'])).json()
+                self.assertEqual(result['state'], 'error')
+                self.assertEqual(result['message'], message)
+                joined = '\n'.join(logs.output)
+                self.assertIn(code, joined)
+                self.assertNotIn(question, joined)
+                self.assertNotIn(answer, joined)
+                self.assertNotIn(question, str(result))
+                self.assertNotIn(answer, str(result))
+
+    async def test_vision_worker_empty_stdout_fails_safely_without_index_error(self):
+        script = self.root / 'script'
+        script.mkdir()
+        (script / 'vision.py').write_text("""import sys
+sys.stdin.read()
+sys.stderr.write('warning only\\n')
+""")
+        with mock.patch.object(server, 'ROOT', self.root), \
+                mock.patch.object(server.vision, 'PYTHON', sys.executable), \
+                self.assertLogs(level='WARNING') as logs:
+            response = await self.client.post('/api/vision', json={
+                'image_data': source_image(), 'question': 'what?'})
+            self.assertEqual(response.status_code, 202)
+            await server.app.state.worker
+            result = (await self.client.get('/api/jobs/' + response.json()['id'])).json()
+        self.assertEqual(result['state'], 'error')
+        self.assertEqual(result['message'], '视觉模型返回了无效结果，请稍后重试。')
+        joined = '\n'.join(logs.output)
+        self.assertIn('invalid_output', joined)
+        self.assertNotIn('IndexError', joined)
+
     async def test_malformed_worker_output_never_triggers_a_retry(self):
         script = self.root / 'script'
         script.mkdir()
@@ -271,3 +353,152 @@ print(json.dumps({'verdict': 'fail'}))
                 job = await self.generate(review_prompt='cup', retry_prompt='blue cup')
         self.assertEqual(job['vision']['verdict'], 'unavailable')
         self.render.assert_awaited_once()
+
+
+class VisionWorkerUnitTests(unittest.TestCase):
+    def run_infer(self, *, review, text, generation_tokens=10,
+                  finish_reason='stop', missing_finish_reason=False):
+        result = types.SimpleNamespace(text=text, generation_tokens=generation_tokens)
+        if not missing_finish_reason:
+            result.finish_reason = finish_reason
+        calls = {}
+
+        def generate(model, processor, prompt, **kwargs):
+            calls.update(kwargs)
+            return result
+
+        def load(path, trust_remote_code=False):
+            return types.SimpleNamespace(config={}), object()
+
+        def apply_chat_template(processor, config, messages, num_images=1):
+            return 'prompt'
+
+        mx = types.ModuleType('mlx.core')
+        mx.set_cache_limit = lambda *args: None
+        mx.set_memory_limit = lambda *args: None
+        mlx = types.ModuleType('mlx')
+        mlx.core = mx
+        mlx_vlm = types.ModuleType('mlx_vlm')
+        mlx_vlm.load = load
+        mlx_vlm.generate = generate
+        prompt_utils = types.ModuleType('mlx_vlm.prompt_utils')
+        prompt_utils.apply_chat_template = apply_chat_template
+        mlx_vlm.prompt_utils = prompt_utils
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'image.png'
+            Image.new('RGB', (8, 8), 'white').save(path)
+            with mock.patch.dict(sys.modules, {
+                'mlx': mlx,
+                'mlx.core': mx,
+                'mlx_vlm': mlx_vlm,
+                'mlx_vlm.prompt_utils': prompt_utils,
+            }):
+                return vision_worker.infer(path, 'what?', review), calls
+
+    def test_infer_truncation_uses_finish_reason_before_token_count(self):
+        review_text = '{"evidence": "ok", "verdict": "pass", "fix": ""}'
+        with self.assertRaises(vision_worker.VisionFailure) as caught:
+            self.run_infer(review=True, text=review_text, generation_tokens=10,
+                           finish_reason='length')
+        self.assertEqual(caught.exception.code, 'truncated')
+        self.assertEqual(str(caught.exception), 'Vision answer truncated')
+        parsed, calls = self.run_infer(review=True, text=review_text,
+                                       generation_tokens=640, finish_reason='stop')
+        self.assertEqual(parsed['verdict'], 'pass')
+        self.assertEqual(calls['max_tokens'], 640)
+        with self.assertRaises(vision_worker.VisionFailure) as caught:
+            self.run_infer(review=True, text=review_text, generation_tokens=640,
+                           finish_reason=None)
+        self.assertEqual(caught.exception.code, 'truncated')
+        with self.assertRaises(vision_worker.VisionFailure) as caught:
+            self.run_infer(review=False, text='a cup', generation_tokens=960,
+                           finish_reason=None)
+        self.assertEqual(caught.exception.code, 'truncated')
+        parsed, calls = self.run_infer(review=False, text='a cup',
+                                       generation_tokens=960, finish_reason='stop')
+        self.assertEqual(parsed, {'answer': 'a cup'})
+        self.assertEqual(calls['max_tokens'], 960)
+        parsed, _ = self.run_infer(review=False, text='a cup',
+                                   generation_tokens=959, finish_reason=None)
+        self.assertEqual(parsed, {'answer': 'a cup'})
+        with self.assertRaises(vision_worker.VisionFailure) as caught:
+            self.run_infer(review=False, text='a cup', generation_tokens=960,
+                           missing_finish_reason=True)
+        self.assertEqual(caught.exception.code, 'truncated')
+        with self.assertRaises(vision_worker.VisionFailure) as caught:
+            self.run_infer(review=False, text='   ', generation_tokens=10, finish_reason='stop')
+        self.assertEqual(caught.exception.code, 'empty_answer')
+
+    def test_extract_review_json_handles_fences_prose_and_invalid_output(self):
+        review = {'evidence': '可见一个带 {花括号} 的杯子', 'verdict': 'pass', 'fix': ''}
+        payload = json.dumps(review, ensure_ascii=False)
+        self.assertEqual(vision_worker.extract_review_json(payload), review)
+        self.assertEqual(vision_worker.extract_review_json(f'```json\n{payload}\n```'), review)
+        self.assertEqual(vision_worker.extract_review_json(f'```JSON\n{payload}\n```'), review)
+        self.assertEqual(vision_worker.extract_review_json(f'观察如下：{payload}\n以上。'), review)
+        for invalid in ('', 'not json', '[1, 2]', '{"evidence": "x"'):
+            with self.subTest(invalid=invalid), \
+                    self.assertRaises(vision_worker.VisionFailure) as caught:
+                vision_worker.extract_review_json(invalid)
+            self.assertEqual(caught.exception.code, 'invalid_json')
+            self.assertEqual(str(caught.exception), 'Review response is not a valid JSON object')
+
+    def test_check_pressure_accepts_level_one_and_waits_for_recovery(self):
+        command = ['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level']
+        with mock.patch.object(vision_worker.subprocess, 'check_output',
+                               return_value=b'1\n') as check, \
+                mock.patch.object(vision_worker.time, 'sleep') as sleep:
+            vision_worker.check_pressure()
+        check.assert_called_once_with(command, timeout=3)
+        sleep.assert_not_called()
+        with mock.patch.object(vision_worker.subprocess, 'check_output',
+                               side_effect=[b'2\n', b'1\n']) as check, \
+                mock.patch.object(vision_worker.time, 'sleep') as sleep:
+            vision_worker.check_pressure()
+        self.assertEqual(check.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+
+    def test_check_pressure_rejects_level_four_and_persistent_level_two(self):
+        with mock.patch.object(vision_worker.subprocess, 'check_output',
+                               return_value=b'2\n') as check, \
+                mock.patch.object(vision_worker.time, 'sleep') as sleep:
+            with self.assertRaises(vision_worker.VisionFailure) as caught:
+                vision_worker.check_pressure(wait_seconds=1.0, poll_interval=0.5)
+        self.assertEqual(caught.exception.code, 'memory_pressure')
+        self.assertEqual(str(caught.exception), 'Memory pressure prevents vision inference')
+        self.assertEqual(check.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        with mock.patch.object(vision_worker.subprocess, 'check_output',
+                               return_value=b'4\n') as check, \
+                mock.patch.object(vision_worker.time, 'sleep') as sleep:
+            with self.assertRaises(vision_worker.VisionFailure) as caught:
+                vision_worker.check_pressure()
+        self.assertEqual(caught.exception.code, 'memory_pressure')
+        check.assert_called_once()
+        sleep.assert_not_called()
+        with mock.patch.object(vision_worker.subprocess, 'check_output',
+                               return_value=b'3\n') as check:
+            with self.assertRaises(vision_worker.VisionFailure) as caught:
+                vision_worker.check_pressure()
+        self.assertEqual(caught.exception.code, 'memory_pressure')
+        check.assert_called_once()
+
+    def test_normalize_vision_image_composites_transparency_on_white(self):
+        source = Image.new('RGBA', (4, 4), (0, 0, 0, 0))
+        source.putpixel((1, 1), (0, 0, 0, 255))
+        normalized = vision_worker.normalize_vision_image(source)
+        self.assertEqual(normalized.mode, 'RGB')
+        self.assertEqual(normalized.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(normalized.getpixel((1, 1)), (0, 0, 0))
+        dirty = Image.new('RGBA', (4, 4), (255, 0, 0, 0))
+        self.assertEqual(vision_worker.normalize_vision_image(dirty).getpixel((0, 0)),
+                         (255, 255, 255))
+        palette = Image.new('P', (4, 4), 0)
+        palette.putpalette([0, 0, 0, 0, 0, 0] + [0] * 762)
+        palette.info['transparency'] = 0
+        self.assertEqual(vision_worker.normalize_vision_image(palette).getpixel((0, 0)),
+                         (255, 255, 255))
+        opaque = Image.new('RGB', (4, 4), (10, 20, 30))
+        normalized = vision_worker.normalize_vision_image(opaque)
+        self.assertEqual(normalized.mode, 'RGB')
+        self.assertEqual(normalized.getpixel((0, 0)), (10, 20, 30))

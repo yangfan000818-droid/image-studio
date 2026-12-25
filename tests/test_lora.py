@@ -3,6 +3,7 @@ import contextlib
 import hashlib
 import json
 import os
+import struct
 import tempfile
 import threading
 import unittest
@@ -15,7 +16,24 @@ from PIL import Image
 from pydantic import ValidationError
 
 import server
-from script import install_loras
+from script import install_loras, lora_compat
+
+
+def safetensors_bytes(tensors, metadata=None):
+    header = {}
+    if metadata is not None:
+        header['__metadata__'] = metadata
+    payload = bytearray()
+    for key, data in tensors.items():
+        start = len(payload)
+        payload.extend(data)
+        header[key] = {
+            'dtype': 'F32', 'shape': [len(data) // 4],
+            'data_offsets': [start, len(payload)],
+        }
+    encoded = json.dumps(header, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    encoded += b' ' * ((-len(encoded)) % 8)
+    return struct.pack('<Q', len(encoded)) + encoded + bytes(payload)
 
 
 class LoraTests(unittest.IsolatedAsyncioTestCase):
@@ -323,7 +341,103 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(server.LoraError):
             await server.prepare_lora_job(job, Path(tempfile.mkdtemp(dir=self.temp)))
 
-    async def render_with_mock_process(self, **settings):
+    async def test_snapshot_normalizes_kohya_attention_keys_and_preserves_payload(self):
+        tensors = {
+            'lora_unet_layers_0_attention_qkv.lora_up.weight': b'\x01\x02\x03\x04' * 4,
+            'lora_unet_layers_0_attention_qkv.lora_down.weight': b'\x05\x06\x07\x08' * 4,
+            'lora_unet_layers_0_attention_qkv.alpha': b'\x09' * 8,
+            'lora_unet_layers_0_attention_out.lora_up.weight': b'\x0a' * 16,
+            'lora_unet_layers_0_attention_out.lora_down.weight': b'\x0b' * 16,
+            'lora_unet_layers_0_attention_out.alpha': b'\x0c' * 4,
+        }
+        content = safetensors_bytes(tensors, metadata={'ss_network_dim': '32'})
+        entry = self.write_lora('ob-portrait', content)
+        source = self.lora_dir / entry['file']
+        snapshot = await asyncio.to_thread(
+            server.snapshot_lora, entry, Path(tempfile.mkdtemp(dir=self.temp)))
+        self.assertEqual(source.read_bytes(), content)
+        old_header_len = struct.unpack('<Q', content[:8])[0]
+        new_bytes = snapshot.read_bytes()
+        new_header_len = struct.unpack('<Q', new_bytes[:8])[0]
+        self.assertEqual(new_header_len % 8, 0)
+        self.assertEqual(new_bytes[8 + new_header_len:], content[8 + old_header_len:])
+        header, _ = lora_compat.read_safetensors_header(snapshot)
+        self.assertEqual(header['__metadata__'], {'ss_network_dim': '32'})
+        for key in (
+                'diffusion_model.layers.0.attention.qkv.alpha',
+                'diffusion_model.layers.0.attention.qkv.lora_down.weight',
+                'diffusion_model.layers.0.attention.qkv.lora_up.weight',
+                'lora_unet_layers_0_attention_to_out_0.alpha',
+                'lora_unet_layers_0_attention_to_out_0.lora_down.weight',
+                'lora_unet_layers_0_attention_to_out_0.lora_up.weight'):
+            self.assertIn(key, header)
+        unmatched_normalized, unmatched_raw, snapshot_normalized, snapshot_raw = await asyncio.to_thread(
+            lambda: (
+                lora_compat.unmatched_mflux_keys(source, normalized=True),
+                lora_compat.unmatched_mflux_keys(source, normalized=False),
+                lora_compat.unmatched_mflux_keys(snapshot, normalized=True),
+                lora_compat.unmatched_mflux_keys(snapshot, normalized=False),
+            ))
+        self.assertEqual(unmatched_normalized, [])
+        self.assertEqual(snapshot_normalized, [])
+        self.assertNotEqual(unmatched_raw, [])
+        self.assertEqual(snapshot_raw, [])
+
+    async def test_snapshot_leaves_compatible_and_non_safetensors_files_untouched(self):
+        compatible = safetensors_bytes({
+            'diffusion_model.layers.0.attention.qkv.alpha': b'\x01' * 4,
+            'diffusion_model.layers.0.attention.qkv.lora_up.weight': b'\x02' * 16,
+            'diffusion_model.layers.0.attention.qkv.lora_down.weight': b'\x03' * 16,
+            'lora_unet_layers_0_attention_to_out_0.alpha': b'\x04' * 4,
+            'lora_unet_layers_0_attention_to_out_0.lora_up.weight': b'\x05' * 16,
+            'lora_unet_layers_0_attention_to_out_0.lora_down.weight': b'\x06' * 16,
+        })
+        for name, content in (('compatible.safetensors', compatible), ('fake.safetensors', b'fake-lora')):
+            with self.subTest(name=name):
+                path = self.lora_dir / name
+                path.write_bytes(content)
+                before = path.stat()
+                self.assertFalse(lora_compat.normalize_safetensors_snapshot(path))
+                after = path.stat()
+                self.assertEqual(path.read_bytes(), content)
+                self.assertEqual((after.st_ino, after.st_mtime_ns),
+                                 (before.st_ino, before.st_mtime_ns))
+
+    async def test_snapshot_rejects_normalized_lora_key_collision(self):
+        content = safetensors_bytes({
+            'lora_unet_layers_0_attention_qkv.alpha': b'\x01' * 4,
+            'diffusion_model.layers.0.attention.qkv.alpha': b'\x02' * 4,
+        })
+        entry = self.write_lora('mj', content)
+        folder = Path(tempfile.mkdtemp(dir=self.temp))
+        with self.assertRaises(server.LoraError) as caught:
+            server.snapshot_lora(entry, folder)
+        self.assertEqual(caught.exception.status, 409)
+        self.assertEqual(str(caught.exception), 'LoRA 权重格式不兼容：mj name')
+        with self.assertRaisesRegex(ValueError, 'LoRA key collision'):
+            lora_compat.normalize_safetensors_snapshot(self.lora_dir / 'mj.safetensors')
+
+    async def test_installed_lora_weights_match_mflux_after_normalization(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = root / 'script' / 'loras.json'
+        loras = root / 'models' / 'loras'
+        if not manifest.is_file() or not loras.is_dir():
+            self.skipTest('local LoRA weights are not installed')
+        entries = json.loads(manifest.read_text(encoding='utf-8'))
+        installed = [item for item in entries if (loras / item['file']).is_file()]
+        if not installed:
+            self.skipTest('local LoRA weights are not installed')
+        for item in installed:
+            with self.subTest(lora=item['id']):
+                try:
+                    unmatched = await asyncio.to_thread(
+                        lora_compat.unmatched_mflux_keys,
+                        loras / item['file'], normalized=True)
+                except ImportError:
+                    self.skipTest('mflux is not installed')
+                self.assertEqual(unmatched, [])
+
+    async def render_with_mock_process(self, stdout_chunks=None, **settings):
         folder = Path(tempfile.mkdtemp(dir=self.temp))
         (folder / 'image.png').write_bytes(b'png')
         job = {
@@ -332,7 +446,8 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         }
         proc = mock.Mock()
         proc.stdin.drain = mock.AsyncMock()
-        proc.stdout.read = mock.AsyncMock(side_effect=[b'1/9 [00:01]', b''])
+        proc.stdout.read = mock.AsyncMock(
+            side_effect=stdout_chunks or [b'1/9 [00:01]', b''])
         proc.wait = mock.AsyncMock(return_value=0)
         spawn = mock.AsyncMock(return_value=proc)
         with (self.temp / 'render.lock').open('a+') as lock, \
@@ -366,6 +481,23 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('--lora', call.args)
         self.assertNotIn('--no-bake-lora', call.args)
         self.assertNotIn('--image', call.args)
+
+    async def test_render_warns_on_unmatched_lora_keys_without_leaking_prompt(self):
+        secret = 'SECRET_PROMPT_9b1f'
+        self.write_manifest([self.write_lora('mj', b'weights')])
+        output = (
+            f'Applied to 18 layers (50/54 keys matched) prompt={secret}\n'.encode()
+            + b'   \xe2\x9a\xa0\xef\xb8\x8f  4 unmatched keys in LoRA file:\n'
+            + b'      - unexpected.weight\n'
+        )
+        with self.assertLogs(level='WARNING') as logs:
+            await self.render_with_mock_process(
+                stdout_chunks=[output, b''], prompt=secret, lora='mj', lora_scale=0.75)
+        joined = '\n'.join(logs.output)
+        self.assertIn('mj', joined)
+        self.assertIn('50/54 keys matched', joined)
+        self.assertIn('4 unmatched keys in LoRA file', joined)
+        self.assertNotIn(secret, joined)
 
     async def test_generate_reports_lora_error_without_fallback(self):
         job = {

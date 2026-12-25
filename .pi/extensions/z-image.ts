@@ -7,8 +7,14 @@ import { Type } from "typebox";
 
 const BASE_URL = "http://127.0.0.1:7860";
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 24 * 1024 * 1024;
+const STATUS_TIMEOUT_MS = 10_000;
+const SUBMIT_TIMEOUT_MS = 30_000;
+const IMAGE_TIMEOUT_MS = 20_000;
 const CANCEL_TIMEOUT_MS = 5000;
 const JOB_ID_PATTERN = "^[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$";
+const GROUP_PATTERN = "^[^\\x00-\\x1f\\x7f]+$";
+const GROUP_CONTROL_REGEX = /[\x00-\x1f\x7f]/;
 const JOB_ID_REGEX = new RegExp(JOB_ID_PATTERN);
 const JOB_STATES = new Set([
 	"queued", "preparing", "unloading_model", "waiting", "waiting_model",
@@ -56,27 +62,93 @@ function asJob(value: unknown): Job {
 	return value as Job;
 }
 
+class StudioError extends Error {
+	readonly status?: number;
+	readonly kind: "http" | "network" | "invalid_response";
+
+	constructor(message: string, options: { status?: number; kind: "http" | "network" | "invalid_response" }) {
+		super(message);
+		this.name = "StudioError";
+		this.status = options.status;
+		this.kind = options.kind;
+	}
+}
+
+function isAbortOrTimeout(error: unknown): boolean {
+	return error instanceof DOMException && (error.name === "AbortError" || error.name === "TimeoutError");
+}
+
+function formatValidationDetail(items: unknown[]): string {
+	const formatted = items.slice(0, 3).map(item => {
+		if (!isObject(item)) return typeof item === "string" ? item : "";
+		const loc = Array.isArray(item.loc) ? item.loc.map(String) : [];
+		const field = loc.length > 1 && loc[0] === "body" ? loc.slice(1) : loc;
+		const message = typeof item.msg === "string" ? item.msg : "";
+		return [field.join("."), message].filter(Boolean).join(" ");
+	}).filter(Boolean);
+	return "参数校验失败：" + formatted.join("；");
+}
+
+function normalizeGroup(group: string | undefined): string | undefined {
+	if (group === undefined) return undefined;
+	const trimmed = group.trim();
+	if (!trimmed) throw new Error("group 不能为空");
+	if (GROUP_CONTROL_REGEX.test(trimmed)) throw new Error("group 不能包含控制字符");
+	if (trimmed.length > 64) throw new Error("group 不能超过 64 个字符");
+	return trimmed;
+}
+
 function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
 	const timeout = AbortSignal.timeout(ms);
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
-async function request(pathname: string, options: RequestInit = {}) {
-	const response = await fetch(new URL(pathname, BASE_URL), {
-		...options, redirect: "error",
+function delay(ms: number, signal: AbortSignal | undefined): Promise<void> {
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) {
+			reject(new DOMException("已取消", "AbortError"));
+			return;
+		}
+		const finish = () => { signal?.removeEventListener("abort", abort); resolve(); };
+		const timer = setTimeout(finish, ms);
+		const abort = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); reject(new DOMException("已取消", "AbortError")); };
+		signal?.addEventListener("abort", abort, { once: true });
 	});
+}
+
+async function request(pathname: string, options: RequestInit = {}) {
+	let response: Response;
+	try {
+		response = await fetch(new URL(pathname, BASE_URL), {
+			...options, redirect: "error",
+		});
+	} catch (error) {
+		if (options.signal?.aborted || isAbortOrTimeout(error)) throw error;
+		if (error instanceof TypeError) {
+			throw new StudioError("无法连接本机 Z-Image 服务（http://127.0.0.1:7860），请先在项目根目录运行 ./start.command 启动服务。", { kind: "network" });
+		}
+		throw error;
+	}
 	let body: unknown;
 	try {
 		body = await response.json();
 	} catch (error) {
-		if (error instanceof DOMException && error.name === "AbortError") throw error;
-		if (response.ok) throw new Error("Z-Image 服务响应无效");
+		if (options.signal?.aborted || isAbortOrTimeout(error)) throw error;
+		if (response.ok) throw new StudioError("Z-Image 服务响应无效", { status: response.status, kind: "invalid_response" });
 		body = {};
 	}
 	if (!response.ok) {
-		const detail = isObject(body) && typeof body.detail === "string"
-			? body.detail : `Z-Image 服务返回 ${response.status}`;
-		throw new Error(detail);
+		let detail: string;
+		if (isObject(body) && typeof body.detail === "string") {
+			detail = body.detail;
+		} else if (isObject(body) && Array.isArray(body.detail)) {
+			detail = formatValidationDetail(body.detail);
+		} else if (response.status === 413) {
+			detail = "请求体超过本机服务上限，请缩小图片后重试";
+		} else {
+			detail = `Z-Image 服务返回 ${response.status}`;
+		}
+		throw new StudioError(detail, { status: response.status, kind: "http" });
 	}
 	return body;
 }
@@ -93,20 +165,33 @@ async function cancelJob(id: string) {
 	}).catch(() => undefined);
 }
 
-async function resultImage(id: string, signal?: AbortSignal) {
+async function resultImage(id: string, signal?: AbortSignal, maxBytes = MAX_PREVIEW_BYTES) {
 	if (!isValidJobId(id)) throw new Error("图片 ID 无效");
-	const response = await fetch(new URL(`/images/${id}/image.png`, BASE_URL), { signal, redirect: "error" });
+	const response = await fetch(new URL(`/images/${id}/image.png`, BASE_URL), {
+		signal: withTimeout(signal, IMAGE_TIMEOUT_MS), redirect: "error",
+	});
+	const limitMiB = Math.round(maxBytes / (1024 * 1024));
 	if (!response.ok || response.headers.get("content-type") !== "image/png") throw new Error("生成图片读取失败");
-	if (Number(response.headers.get("content-length")) > MAX_SOURCE_BYTES) throw new Error("图片超过 12 MiB");
+	if (Number(response.headers.get("content-length")) > maxBytes) throw new Error(`图片超过 ${limitMiB} MiB`);
 	const bytes = Buffer.from(await response.arrayBuffer());
-	if (!bytes.length || bytes.length > MAX_SOURCE_BYTES) throw new Error("图片必须在 12 MiB 以内");
+	if (!bytes.length || bytes.length > maxBytes) throw new Error(`图片必须在 ${limitMiB} MiB 以内`);
 	return bytes.toString("base64");
 }
 
+function isInsideDirectory(candidate: string, directory: string): boolean {
+	const relative = path.relative(directory, candidate);
+	return relative !== "" && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
 async function resolveImagePath(imagePath: string, cwd: string) {
+	const rawRoot = path.resolve(cwd);
 	const root = await realpath(cwd);
-	const resolved = await realpath(path.resolve(root, imagePath));
-	if (!resolved.startsWith(root + path.sep)) throw new Error("源图必须位于当前 Pi 项目目录内");
+	const target = path.resolve(rawRoot, imagePath);
+	if (!isInsideDirectory(target, rawRoot) && !isInsideDirectory(target, root)) {
+		throw new Error("源图必须位于当前 Pi 项目目录内");
+	}
+	const resolved = await realpath(target);
+	if (!isInsideDirectory(resolved, root)) throw new Error("源图必须位于当前 Pi 项目目录内");
 	return resolved;
 }
 
@@ -126,7 +211,7 @@ async function sourceImage(params: {image_path?: string; image_id?: string; atta
 		throw new Error("请从 image_path、image_id 和 attachment 中选择一个图片来源");
 	}
 	if (params.image_path) return imageData(params.image_path, ctx.cwd);
-	if (params.image_id) return "data:image/png;base64," + await resultImage(params.image_id, signal);
+	if (params.image_id) return "data:image/png;base64," + await resultImage(params.image_id, signal, MAX_SOURCE_BYTES);
 	for (const entry of ctx.sessionManager.getBranch().reverse()) {
 		if (entry.type !== "message" || entry.message.role !== "user") continue;
 		const content = entry.message.content;
@@ -169,16 +254,22 @@ async function waitForJob(id: string, signal: AbortSignal | undefined, onUpdate:
 		while (!signal?.aborted) {
 			let value: unknown;
 			try {
-				value = await request(`/api/jobs/${encodeURIComponent(id)}`, { signal });
+				value = await request(`/api/jobs/${encodeURIComponent(id)}`, { signal: withTimeout(signal, STATUS_TIMEOUT_MS) });
 			} catch (error) {
-				if (error instanceof Error && error.message.includes("404")) throw new Error("找不到生成任务");
+				if (error instanceof StudioError && error.status === 404) {
+					throw new StudioError("找不到生成任务", { status: 404, kind: "http" });
+				}
 				if (signal?.aborted) throw error;
 				failures++;
 				if (failures >= 3) {
 					await cancel();
-					throw new Error(`任务 ${id} 暂时无法跟踪，已请求取消，请在 7860 查看状态`);
+					const reason = error instanceof StudioError && error.status !== undefined
+						? `（最后错误：HTTP ${error.status} ${error.message}）`
+						: error instanceof DOMException && error.name === "TimeoutError" ? "（最后错误：轮询超时）"
+						: error instanceof Error ? `（最后错误：${error.message}）` : "";
+					throw new Error(`任务 ${id} 暂时无法跟踪，已请求取消，请在 7860 查看状态${reason}`);
 				}
-				await new Promise(resolve => setTimeout(resolve, failures * 500));
+				await delay(failures * 500, signal);
 				continue;
 			}
 			let job: Job;
@@ -202,12 +293,7 @@ async function waitForJob(id: string, signal: AbortSignal | undefined, onUpdate:
 			onUpdate?.({ content: [{ type: "text", text: `${stage}${job.attempt === 2 ? "补画 1/1 · " : ""}${state} · ${id}` }], details: job });
 			signal?.throwIfAborted();
 			if (TERMINAL_STATES.has(job.state)) return job;
-			await new Promise<void>((resolve, reject) => {
-				const finish = () => { signal?.removeEventListener("abort", abort); resolve(); };
-				const timer = setTimeout(finish, 800);
-				const abort = () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); reject(new DOMException("已取消", "AbortError")); };
-				signal?.addEventListener("abort", abort, { once: true });
-			});
+			await delay(800, signal);
 		}
 		await cancel();
 		throw new DOMException("已取消", "AbortError");
@@ -231,13 +317,18 @@ async function runJob(endpoint: "generate" | "vision", settings: JsonObject, sig
 		job = asJob(await request("/api/" + endpoint, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			signal,
+			signal: withTimeout(signal, SUBMIT_TIMEOUT_MS),
 			body: JSON.stringify({ ...settings, client_id: clientId }),
 		}));
 		signal?.throwIfAborted();
 	} catch (error) {
-		await cancelClient(clientId);
+		const rejectedBeforeCreate = !signal?.aborted && error instanceof StudioError
+			&& (error.kind === "network" || (error.status !== undefined && error.status >= 400 && error.status < 500));
+		if (!rejectedBeforeCreate) await cancelClient(clientId);
 		if (signal?.aborted) throw new DOMException("已取消", "AbortError");
+		if (error instanceof DOMException && error.name === "TimeoutError") {
+			throw new Error("提交任务超时，已请求取消，请在 7860 查看状态");
+		}
 		throw error;
 	}
 	const finished = await waitForJob(job.id, signal, onUpdate, stage);
@@ -252,7 +343,7 @@ const renderFields = {
 	height: Type.Optional(Type.Integer({ minimum: 512, maximum: 2048, multipleOf: 16, description: "宽 × 高不得超过 4,194,304 像素。" })),
 	steps: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
 	seed: Type.Optional(Type.Integer({ minimum: 0, maximum: 4294967295 })),
-	group: Type.Optional(Type.String({ minLength: 1, maxLength: 64,
+	group: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: GROUP_PATTERN,
 		description: "用户指定的图库分组名称。同一任务续作时复用相同名称；未指定分组则不传。" })),
 	hidden: Type.Optional(Type.Boolean({ description: "仅在用户要求本轮从默认图库隐藏时传 true；省略默认可见。" })),
 };
@@ -261,17 +352,26 @@ async function generationResult(finished: Job, signal: AbortSignal | undefined) 
 	const id = isValidJobId(finished.result_id) ? finished.result_id : finished.id;
 	const first = finished.first;
 	const note = isObject(first) ? `首图 ${finished.id} · ${visionText(first.vision)} 已补画一次，停止重试。\n` : "";
-	const image = await resultImage(id, signal);
+	let image: string | undefined;
+	let previewFailed = false;
+	try {
+		image = await resultImage(id, signal, MAX_PREVIEW_BYTES);
+	} catch (error) {
+		if (signal?.aborted) throw error;
+		previewFailed = true;
+	}
 	const style = finished.lora ? `，LoRA ${finished.lora} 强度 ${finished.lora_scale}` : "";
 	const control = finished.control === "canny" ? `，Canny 强度 ${finished.control_strength}` : "";
 	const reuse = isReviewReport(finished.vision) ? ["本条消息已有成图复核报告，请直接复用，不必再用其他看图工具核对。"] : [];
+	const lines = [
+		`${note}已生成 ${id}，${finished.width}×${finished.height}${style}${control}，查看 ${BASE_URL}/images/${id}/image.png`,
+		visionText(finished.vision), ...reuse,
+	];
+	if (previewFailed) lines.push("（成图预览未能载入，请通过上方链接查看原图）");
 	return {
 		content: [
-			{ type: "text" as const, text: [
-				`${note}已生成 ${id}，${finished.width}×${finished.height}${style}${control}，查看 ${BASE_URL}/images/${id}/image.png`,
-				visionText(finished.vision), ...reuse,
-			].join("\n") },
-			{ type: "image" as const, data: image, mimeType: "image/png" },
+			{ type: "text" as const, text: lines.join("\n") },
+			...(image === undefined ? [] : [{ type: "image" as const, data: image, mimeType: "image/png" }]),
 		],
 		details: finished,
 	};
@@ -304,11 +404,21 @@ function generationTool(name: string, label: string, edit: boolean) {
 				minLength: 1, maxLength: 3000,
 				description: "仅在用户允许且开启视觉复核时提供另一版完整提示词，明确不符合时最多补画一次；无法判断时停止。",
 			})),
-			...imageFields,
-			image_strength: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+			...(edit ? {
+				...imageFields,
+				image_strength: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
+			} : {}),
 			...renderFields,
-		}),
+		}, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			const editParams = params as typeof params & {
+				image_path?: string; image_id?: string; attachment?: number; image_strength?: number;
+			};
+			if (!params.prompt.trim()) throw new Error("prompt 不能为空");
+			const reviewPrompt = params.review_prompt?.trim();
+			if (params.vision !== false && params.review_prompt !== undefined && !reviewPrompt) {
+				throw new Error("review_prompt 不能为空");
+			}
 			const retry = params.retry_prompt?.trim();
 			if (params.retry_prompt !== undefined && (params.vision === false || !retry || retry === params.prompt.trim())) {
 				throw new Error("补画需要开启视觉复核并提供不同于原提示词的 retry_prompt");
@@ -316,20 +426,28 @@ function generationTool(name: string, label: string, edit: boolean) {
 			const lora = params.lora === undefined ? undefined : params.lora.trim();
 			if (params.lora !== undefined && !lora) throw new Error("lora 不能为空");
 			if (params.lora_scale !== undefined && lora === undefined) throw new Error("lora_scale 需要同时提供 lora");
+			const group = normalizeGroup(params.group);
+			if (params.vision === true) {
+				const status = await request("/api/status", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) });
+				const capabilities = isObject(status) ? status.capabilities : undefined;
+				if (!isObject(capabilities) || capabilities.vision !== true) {
+					throw new Error("Studio 的 Qwen3-VL 不可用，无法进行要求的视觉复核。未开始生图。");
+				}
+			}
 			let data: string | undefined;
 			if (edit) {
-				data = await sourceImage(params, ctx, signal);
-			} else if (params.image_path || params.image_id || params.attachment) {
+				data = await sourceImage(editParams, ctx, signal);
+			} else if (editParams.image_path || editParams.image_id || editParams.attachment) {
 				throw new Error("文生图不接受参考图");
 			}
 			const settings: JsonObject = {
 				prompt: params.prompt, width: params.width, height: params.height,
 				steps: params.steps, seed: params.seed, image_data: data ?? null,
-				group: params.group, hidden: params.hidden,
-				image_strength: params.image_strength ?? 0.75,
-				review_prompt: params.vision === false ? undefined : params.review_prompt ?? params.prompt,
+				group, hidden: params.hidden,
+				review_prompt: params.vision === false ? undefined : reviewPrompt ?? params.prompt,
 				retry_prompt: retry,
 			};
+			if (edit) settings.image_strength = editParams.image_strength ?? 0.75;
 			if (lora !== undefined) {
 				settings.lora = lora;
 				if (params.lora_scale !== undefined) settings.lora_scale = params.lora_scale;
@@ -370,6 +488,7 @@ function cannyTool() {
 			if (params.instruction !== undefined && !instruction) throw new Error("instruction 不能为空");
 			if (params.vision !== false && params.review_prompt !== undefined && !reviewPrompt) throw new Error("review_prompt 不能为空");
 			if (prompt && instruction) throw new Error("请在 prompt 和 instruction 中选择一个");
+			const group = normalizeGroup(params.group);
 			signal?.throwIfAborted();
 			const image_data = await sourceImage(params, ctx, signal);
 			const status = await request("/api/status", { signal: withTimeout(signal, 5000) });
@@ -400,7 +519,7 @@ function cannyTool() {
 			const finished = await runJob("generate", {
 				prompt, image_data, control: "canny", control_strength: params.control_strength,
 				width: params.width, height: params.height, steps: params.steps, seed: params.seed,
-				group: params.group, hidden: params.hidden,
+				group, hidden: params.hidden,
 				review_prompt: params.vision === false || capabilities.vision !== true ? undefined
 					: reviewPrompt ?? (instruction || prompt),
 			}, signal, onUpdate, inferred ? "2/2 Canny 生图 · " : "Canny 生图 · ");
@@ -590,8 +709,9 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({
 			...imageFields,
 			question: Type.String({ minLength: 1, maxLength: 3000 }),
-		}),
+		}, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
+			if (!params.question.trim()) throw new Error("question 不能为空");
 			const image_data = await sourceImage(params, ctx, signal);
 			const job = await runJob("vision", { image_data, question: params.question }, signal, onUpdate);
 			return { content: [{ type: "text", text: visionText(job.vision) }], details: job };
@@ -602,14 +722,26 @@ export default function (pi: ExtensionAPI) {
 		label: "Z-Image 复核",
 		description: "独立视觉复核历史图。用 review_prompt 给出验收标准，省略则读取原需求。已有报告时只在用户明确要求检查新项目时使用。",
 		executionMode: "sequential",
-		parameters: Type.Object({ image_id: Type.String({ pattern: JOB_ID_PATTERN }), ...reviewFields }),
+		parameters: Type.Object({ image_id: Type.String({ pattern: JOB_ID_PATTERN }), ...reviewFields }, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal, onUpdate) {
-			const image = await resultImage(params.image_id, signal);
+			const wantsVision = params.vision !== false;
+			const reviewPrompt = params.review_prompt?.trim();
+			if (wantsVision && params.review_prompt !== undefined && !reviewPrompt) {
+				throw new Error("review_prompt 不能为空");
+			}
+			let image: string | undefined;
+			let previewFailed = false;
+			try {
+				image = await resultImage(params.image_id, signal, MAX_PREVIEW_BYTES);
+			} catch (error) {
+				if (!wantsVision || signal?.aborted) throw error;
+				previewFailed = true;
+			}
 			let vision: unknown;
-			let question = params.review_prompt;
-			if (params.vision !== false) {
+			let question = reviewPrompt;
+			if (wantsVision) {
 				if (!question) {
-					const record = await request(`/api/history/${params.image_id}`, { signal });
+					const record = await request(`/api/history/${params.image_id}`, { signal: withTimeout(signal, STATUS_TIMEOUT_MS) });
 					if (isObject(record)) {
 						const original = record.review_prompt || record.prompt;
 						if (typeof original === "string") question = original;
@@ -619,12 +751,14 @@ export default function (pi: ExtensionAPI) {
 				const job = await runJob("vision", { image_id: params.image_id, question, review: true }, signal, onUpdate);
 				vision = job.vision;
 			}
+			const text = [`复核 ${params.image_id}\n${visionText(vision)}`];
+			if (previewFailed) text.push(`（成图预览未能载入，请查看 ${BASE_URL}/images/${params.image_id}/image.png）`);
 			return {
 				content: [
-					{ type: "text", text: `复核 ${params.image_id}\n${visionText(vision)}` },
-					{ type: "image", data: image, mimeType: "image/png" },
+					{ type: "text", text: text.join("\n") },
+					...(image === undefined ? [] : [{ type: "image" as const, data: image, mimeType: "image/png" }]),
 				],
-				details: { image_id: params.image_id, vision, review_prompt: question, default_review: !params.review_prompt },
+				details: { image_id: params.image_id, vision, review_prompt: question, default_review: !reviewPrompt },
 			};
 		},
 	}));
@@ -634,10 +768,11 @@ export default function (pi: ExtensionAPI) {
 		description: "查看本机 7860 的当前任务、Canny 和看图是否可用、画面风格和最近生成记录。默认不列隐藏图。",
 		parameters: Type.Object({
 			show_hidden: Type.Optional(Type.Boolean({ description: "仅在用户明确要求查找隐藏图片时传 true。" })),
-		}),
+		}, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal) {
 			const [statusValue, historyValue] = await Promise.all([
-				request("/api/status", { signal }), request(params.show_hidden ? "/api/history?show_hidden=1" : "/api/history", { signal }),
+				request("/api/status", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
+				request(params.show_hidden ? "/api/history?show_hidden=1" : "/api/history", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
 			]);
 			if (!isObject(statusValue) || !("job" in statusValue)) throw new Error("Z-Image 服务返回了无效状态");
 			const status = { ...statusValue, job: statusValue.job === null ? null : asJob(statusValue.job) };
@@ -654,7 +789,7 @@ export default function (pi: ExtensionAPI) {
 		name: "z_image_cancel",
 		label: "取消 Z-Image",
 		description: "取消当前 7860 生图或看图任务。",
-		parameters: Type.Object({ id: Type.String({ pattern: JOB_ID_PATTERN }) }),
+		parameters: Type.Object({ id: Type.String({ pattern: JOB_ID_PATTERN }) }, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal) {
 			const deadline = withTimeout(signal, 25000);
 			let job: Job;

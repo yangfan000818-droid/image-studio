@@ -30,11 +30,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import ExifTags, Image, ImageChops, ImageMath, ImageOps
+from PIL import ExifTags, Image, ImageChops, ImageCms, ImageMath, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from script import controlnet, vision
+from script import controlnet, lora_compat, vision
 from script.render_admission import DRAFT_ID, PROTOCOL
 
 ROOT = Path(__file__).resolve().parent
@@ -54,6 +54,7 @@ MAX_REQUEST_BYTES = 18 * 1024 * 1024
 MODEL_WAIT_SECONDS = 360
 HANDOFF_TTL = 10
 TTL_WRITE_TIMEOUT = 5
+RENDER_STALL_TIMEOUT = 600
 CLIENT_ID_PATTERN = re.compile(r'[0-9a-fA-F-]{16,64}')
 CLIENT_CANCEL_TTL = 30
 MAX_PENDING_CANCELLATIONS = 256
@@ -147,7 +148,8 @@ class Verdict(BaseModel):
 
 
 class ClearHistory(BaseModel):
-    ids: list[str] = Field(min_length=1)
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
+    ids: list[HistoryId] = Field(min_length=1)
 
 
 class UpdateHistory(BaseModel):
@@ -354,6 +356,12 @@ def snapshot_lora(entry, folder):
             raise LoraError(f'LoRA 权重 SHA-256 与清单不符：{entry["name"]}', 409)
     except (OSError, subprocess.SubprocessError) as exc:
         raise LoraError(f'无法创建 LoRA 权重快照：{entry["name"]}', 409) from exc
+    try:
+        lora_compat.normalize_safetensors_snapshot(snapshot)
+    except ValueError as exc:
+        raise LoraError(f'LoRA 权重格式不兼容：{entry["name"]}', 409) from exc
+    except OSError as exc:
+        raise LoraError(f'无法创建 LoRA 权重快照：{entry["name"]}', 409) from exc
     return snapshot
 
 
@@ -445,6 +453,10 @@ class AdmissionUnavailable(RuntimeError):
     pass
 
 
+class HandoffConfigError(RuntimeError):
+    pass
+
+
 async def guarded_pool_status(client):
     response = await client.get('/v1/models/status')
     pool = response.raise_for_status().json()
@@ -514,7 +526,7 @@ async def restore_idle_ttl(client, *, write_uncertain=False):
             # A timed-out PUT can take effect after the first recovery GET.
             # Recheck on this attempt and keep the journal for the next one
             # if we never observed the change after an ambiguous write.
-            while current['ttl_seconds'] == seconds and time.monotonic() < deadline:
+            while write_uncertain and current['ttl_seconds'] == seconds and time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
                 current = await model_settings(client, model_id)
             if write_uncertain and current['ttl_seconds'] == seconds:
@@ -533,10 +545,16 @@ async def restore_idle_ttl(client, *, write_uncertain=False):
 async def shorten_idle_ttl(client, model_id):
     draft = check_splash_config(model_id)
     settings = await model_settings(client, model_id)
-    seconds = settings.get('ttl_seconds')
     if settings['external_engine'] != 'splash' or settings['dflash_draft_model'] != draft:
         raise RuntimeError('Unexpected live oMLX model settings')
-    if settings['is_pinned'] is not False or type(seconds) is not int or seconds <= HANDOFF_TTL:
+    if settings.get('is_pinned') is True:
+        raise HandoffConfigError('oMLX 中的默认 Qwen4 已被固定（is_pinned），无法自动释放内存，请先取消固定后重试。')
+    seconds = settings.get('ttl_seconds')
+    if seconds is None:
+        raise HandoffConfigError('oMLX 中的默认 Qwen4 未配置空闲卸载时间（ttl_seconds），无法自动释放内存，请先设置空闲超时后重试。')
+    if settings.get('is_pinned') is not False or type(seconds) is not int:
+        raise RuntimeError('Unexpected live oMLX model settings')
+    if seconds <= HANDOFF_TTL:
         return
     # The settings API persists changes. Publish recovery data before the PUT.
     with tempfile.NamedTemporaryFile(mode='w', dir=OMLX) as record:
@@ -578,19 +596,37 @@ async def acquire_render_lock(lock, job):
         await guarded_pool_status(client)
         requested = False
         write_uncertain = False
+        failures = 0
         try:
             while True:
-                status = await omlx_status(client)
-                loaded = loaded_model_ids(status)
-                idle = idle_pool(status)
+                try:
+                    status = await omlx_status(client)
+                    loaded = loaded_model_ids(status)
+                    idle = idle_pool(status)
+                except httpx.TransportError:
+                    failures += 1
+                    if failures > 3:
+                        raise
+                    await asyncio.sleep(0.5)
+                    continue
                 if idle and not requested and loaded == [status['default_model']]:
                     job['state'] = 'waiting_model'
                     requested = True
                     write_uncertain = True
                     await finish_ttl_change(shorten_idle_ttl(client, loaded[0]))
                     write_uncertain = False
-                if idle and not loaded and await try_render_lock(client, lock):
-                    return
+                if idle and not loaded:
+                    try:
+                        locked = await try_render_lock(client, lock)
+                    except httpx.TransportError:
+                        failures += 1
+                        if failures > 3:
+                            raise
+                        await asyncio.sleep(0.5)
+                        continue
+                    if locked:
+                        return
+                failures = 0
                 job['state'] = 'waiting_model'
                 await asyncio.sleep(0.5)
         finally:
@@ -673,24 +709,36 @@ def normalize_source_image(data_url, control_size=None, save_path=None):
                 check_source_size(source.size, MAX_SOURCE_PIXELS)
                 if not reduced:
                     width, height = source.size
-                has_alpha = source.mode in ('RGBA', 'LA') or 'transparency' in source.info
-                if control_size is None:
-                    source = source.convert('RGBA' if has_alpha else 'RGB')
-                else:
-                    # Pillow clips 16-bit grayscale on a direct RGB conversion.
-                    if source.mode.startswith('I;16'):
-                        grey = source.convert('I')
-                        transparent = source.info.get('transparency')
-                        source = grey.point(lambda value: value * (255 / 65535)).convert('L')
-                        if isinstance(transparent, int):
-                            source.putalpha(ImageMath.lambda_eval(
-                                lambda p: (p['grey'] != p['key']) * 255,
-                                grey=grey, key=transparent).convert('L'))
+                icc_profile = source.info.get('icc_profile')
+                # Pillow clips 16-bit grayscale on a direct RGB conversion.
+                if source.mode.startswith('I;16'):
+                    grey = source.convert('I')
+                    transparent = source.info.get('transparency')
+                    source = grey.point(lambda value: value * (255 / 65535)).convert('L')
+                    if isinstance(transparent, int):
+                        source.putalpha(ImageMath.lambda_eval(
+                            lambda p: (p['grey'] != p['key']) * 255,
+                            grey=grey, key=transparent).convert('L'))
+                if source.mode == 'La':
+                    source = source.convert('LA')
+                has_alpha = source.has_transparency_data
+                source = source.convert('RGBA' if has_alpha else 'RGB')
+                if icc_profile:
+                    try:
+                        source = ImageCms.profileToProfile(
+                            source,
+                            ImageCms.ImageCmsProfile(io.BytesIO(icc_profile)),
+                            ImageCms.createProfile('sRGB'),
+                            outputMode=source.mode,
+                        )
+                    except (OSError, ValueError, ImageCms.PyCMSError):
+                        pass
+                if control_size is not None:
                     # Crop to the output aspect ratio rather than letting mflux stretch the image.
-                    source = ImageOps.fit(source.convert('RGBA' if has_alpha else 'RGB'), control_size,
-                                          Image.Resampling.LANCZOS)
-                    if has_alpha:
-                        source = Image.alpha_composite(Image.new('RGBA', control_size, 'white'), source).convert('RGB')
+                    source = ImageOps.fit(source, control_size, Image.Resampling.LANCZOS)
+                if has_alpha:
+                    source = Image.alpha_composite(
+                        Image.new('RGBA', source.size, 'white'), source).convert('RGB')
                 if save_path is not None:
                     source.save(save_path, format='PNG')
     except SourceImageError:
@@ -821,15 +869,65 @@ def save_image(folder, job):
     job.pop('progress_steps', None)
 
 
+VISION_ERROR_MESSAGES = {
+    'memory_pressure': '系统内存压力较高，请稍后重试看图。',
+    'truncated': '视觉模型输出过长被截断，请精简问题或改用更具体的描述后重试。',
+    'weights': '本地视觉模型权重校验失败，请重新核对模型。',
+    'oversized_image': '源图像素数超过限制，请缩小图片后重试。',
+    'invalid_json': '视觉模型返回了无效结果，请稍后重试。',
+    'empty_answer': '视觉模型返回了无效结果，请稍后重试。',
+    'invalid_output': '视觉模型返回了无效结果，请稍后重试。',
+}
+VISION_ERROR_DEFAULT = '看图失败，请检查视觉模型和内存交接状态。'
+
+
+class VisionError(RuntimeError):
+    def __init__(self, code, user_message):
+        super().__init__(user_message)
+        self.code = code
+        self.user_message = user_message
+
+
+def _vision_secrets(question, stdout_text):
+    secrets = set()
+    if question:
+        secrets.add(question)
+        collapsed = ' '.join(question.split())
+        if collapsed:
+            secrets.add(collapsed)
+    stripped = stdout_text.strip()
+    if stripped:
+        secrets.add(stripped)
+        secrets.update(line.strip() for line in stripped.splitlines() if line.strip())
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+            lines = stripped.splitlines()
+            if lines:
+                try:
+                    parsed = json.loads(lines[-1])
+                except ValueError:
+                    parsed = None
+        if isinstance(parsed, dict):
+            for value in parsed.values():
+                if isinstance(value, str) and value.strip():
+                    secrets.add(value)
+                    secrets.add(value.strip())
+                    secrets.add(' '.join(value.split()))
+    return sorted((secret for secret in secrets if secret), key=len, reverse=True)
+
+
 @asynccontextmanager
-async def model_process(args, lock):
+async def model_process(args, lock, *, separate_stderr=False):
     # No next model may start until the previous process group is gone.
     env = dict(os.environ, HF_HUB_OFFLINE='1', TRANSFORMERS_OFFLINE='1',
                HF_HUB_DISABLE_TELEMETRY='1', PYTHONUNBUFFERED='1', PYTHONUTF8='1',
                TOKENIZERS_PARALLELISM='false')
+    stderr = asyncio.subprocess.PIPE if separate_stderr else asyncio.subprocess.STDOUT
     spawn = asyncio.create_task(asyncio.create_subprocess_exec(
         *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT, env=env, cwd=ROOT, pass_fds=(lock.fileno(),),
+        stderr=stderr, env=env, cwd=ROOT, pass_fds=(lock.fileno(),),
         start_new_session=True))
     proc, spawn_cancelled = await await_task_with_cancel(spawn)
     completed = False
@@ -851,17 +949,41 @@ async def run_vision(path, question, review, lock):
     args = [str(vision.PYTHON), '-I', '-B', str(ROOT / 'script/vision.py'), str(lock.fileno()), str(path)]
     request = json.dumps({'question': question, 'review': review}).encode()
     started = time.monotonic()
-    async with asyncio.timeout(90), model_process(args, lock) as proc:
-        output, _ = await proc.communicate(request)
-        if proc.returncode:
-            logging.error('Vision worker exited %s', proc.returncode)
-            raise RuntimeError('Vision worker failed')
-    result = json.loads(output.splitlines()[-1])
-    if review:
-        result = Verdict.model_validate(result).model_dump()
-    elif not (isinstance(result, dict) and isinstance(result.get('answer'), str)
-              and 0 < len(result['answer'].strip()) <= 5000):
-        raise ValueError('Invalid vision answer')
+    async with asyncio.timeout(90), model_process(args, lock, separate_stderr=True) as proc:
+        stdout, stderr = await proc.communicate(request)
+    stdout_text = (stdout or b'').decode(errors='replace')
+    stderr_text = (stderr or b'').decode(errors='replace')
+    match = re.search(r'VISION_ERROR:([a-z0-9_]+)', stderr_text)
+    code = match.group(1) if match else 'worker_failed'
+    user_message = VISION_ERROR_MESSAGES.get(code, VISION_ERROR_DEFAULT)
+    safe_tail = ' '.join(stderr_text.split())
+    for secret in _vision_secrets(question, stdout_text):
+        safe_tail = safe_tail.replace(secret, '[redacted]')
+    safe_tail = safe_tail[-300:]
+    if proc.returncode:
+        logging.error('Vision worker exited %s (code=%s): %s', proc.returncode, code, safe_tail)
+        raise VisionError(code, user_message)
+    text = stdout_text.strip()
+    if not text:
+        raise VisionError('invalid_output', VISION_ERROR_MESSAGES['invalid_output'])
+    try:
+        result = json.loads(text)
+    except ValueError:
+        result = None
+        lines = text.splitlines()
+        if len(lines) > 1:
+            try:
+                result = json.loads(lines[-1])
+            except ValueError:
+                result = None
+    try:
+        if review:
+            result = Verdict.model_validate(result).model_dump()
+        elif not (isinstance(result, dict) and isinstance(result.get('answer'), str)
+                  and 0 < len(result['answer'].strip()) <= 5000):
+            raise ValueError('Invalid vision answer')
+    except ValueError:
+        raise VisionError('invalid_output', VISION_ERROR_MESSAGES['invalid_output']) from None
     return {**result, 'model': vision.MODEL, 'seconds': round(time.monotonic() - started, 2)}
 
 
@@ -889,10 +1011,20 @@ async def render(job, folder, lock):
     start = time.monotonic()
     tail = ''
     async with model_process(args, lock) as proc:
-        proc.stdin.write(prompt.encode())
-        await proc.stdin.drain()
-        proc.stdin.close()
-        while chunk := await proc.stdout.read(2048):
+        try:
+            proc.stdin.write(prompt.encode())
+            await proc.stdin.drain()
+            proc.stdin.close()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        while True:
+            try:
+                chunk = await asyncio.wait_for(proc.stdout.read(2048), timeout=RENDER_STALL_TIMEOUT)
+            except TimeoutError:
+                logging.error('MFLUX stalled for %ss without output: %s', RENDER_STALL_TIMEOUT, tail[-1200:])
+                raise RuntimeError('MFLUX stalled') from None
+            if not chunk:
+                break
             tail = (tail + chunk.decode(errors='replace'))[-4096:]
             progress = re.findall(r'(\d+)/(\d+)\s*\[', tail)
             if progress:
@@ -904,6 +1036,15 @@ async def render(job, folder, lock):
         if await proc.wait() or not (folder / 'image.png').is_file():
             logging.error('MFLUX exited %s: %s', proc.returncode, tail[-1200:])
             raise RuntimeError('MFLUX failed')
+        if lora_path is not None and 'unmatched keys in LoRA file' in tail:
+            summary = ' | '.join(
+                line.strip() for line in tail.splitlines()
+                if 'keys matched' in line or 'unmatched keys in LoRA file' in line
+            )
+            for secret in {job.get('prompt'), job.get('effective_prompt')}:
+                if secret:
+                    summary = summary.replace(secret, '[prompt]')
+            logging.warning('LoRA %s loaded with unmatched keys: %s', job.get('lora'), summary)
     job['seconds'] = round(time.monotonic() - start, 2)
     memory = re.search(r'Peak MLX memory: ([\d.]+) GB', tail)
     job['peak_gb'] = float(memory[1]) if memory else None
@@ -930,20 +1071,30 @@ async def wait_for_process_group(process_group, timeout):
 
 
 async def cleanup_process_group(proc, process_group, completed):
-    group_exited = completed and await wait_for_process_group(process_group, 2)
-    if not group_exited:
-        try:
-            os.killpg(process_group, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        if not await wait_for_process_group(process_group, 12):
-            while not await wait_for_process_group(process_group, 2):
-                try:
-                    os.killpg(process_group, signal.SIGKILL)
-                except ProcessLookupError:
-                    break
-    if proc.returncode is None:
-        await proc.wait()
+    try:
+        group_exited = completed and await wait_for_process_group(process_group, 2)
+        if not group_exited:
+            try:
+                os.killpg(process_group, signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+            if not await wait_for_process_group(process_group, 12):
+                kill_attempts = 0
+                while True:
+                    kill_attempts += 1
+                    try:
+                        os.killpg(process_group, signal.SIGKILL)
+                    except (ProcessLookupError, PermissionError):
+                        pass
+                    if await wait_for_process_group(process_group, 2):
+                        break
+                    if kill_attempts % 5 == 0:
+                        logging.critical(
+                            'Process group %s (pid=%s) still alive after %d SIGKILL attempts',
+                            process_group, proc.pid, kill_attempts)
+    finally:
+        if proc.returncode is None:
+            await proc.wait()
 
 
 async def await_task_with_cancel(task, on_cancel=None):
@@ -978,7 +1129,12 @@ async def inspect_render(job, folder, lock):
         try:
             job['vision'] = await run_vision(folder / 'image.png', job['review_prompt'], True, lock)
         except Exception as exc:
-            logging.warning('Vision review failed: %s', type(exc).__name__)
+            if isinstance(exc, VisionError):
+                logging.warning('Vision review failed (job=%s, type=%s, code=%s)',
+                                job.get('id'), type(exc).__name__, exc.code)
+            else:
+                logging.warning('Vision review failed (job=%s, type=%s)',
+                                job.get('id'), type(exc).__name__)
             job['vision'] = {'verdict': 'unavailable', 'evidence': '视觉复核未完成，请看图确认。'}
     if job.get('check_color'):
         with Image.open(folder / 'image.png') as image:
@@ -1057,6 +1213,9 @@ async def generate(job, source_data=None, retry=None):
     except AdmissionUnavailable:
         job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
         remember_terminal_job(job)
+    except HandoffConfigError as exc:
+        job.update(state='error', message=str(exc))
+        remember_terminal_job(job)
     except LoraError as exc:
         logging.error('LoRA preparation failed: %s', exc)
         job.update(state='error', message=str(exc))
@@ -1096,10 +1255,15 @@ async def analyze(job, request):
         job.update(state='error', message=str(exc))
     except AdmissionUnavailable:
         job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
+    except HandoffConfigError as exc:
+        job.update(state='error', message=str(exc))
     except TimeoutError:
         job.update(state='error', message='看图超时，请稍后重试。')
+    except VisionError as exc:
+        logging.warning('Vision task failed (job=%s, code=%s)', job.get('id'), exc.code)
+        job.update(state='error', message=exc.user_message)
     except Exception as exc:
-        logging.warning('Vision task failed: %s', type(exc).__name__)
+        logging.warning('Vision task failed (job=%s, type=%s)', job.get('id'), type(exc).__name__)
         job.update(state='error', message='看图失败，请检查视觉模型和内存交接状态。')
     finally:
         remember_terminal_job(job)
@@ -1133,7 +1297,6 @@ async def lifespan(app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
 
 
 @app.exception_handler(RequestValidationError)
@@ -1154,6 +1317,15 @@ class RequestBodyLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
+        length = None
+        for name, value in scope.get('headers', []):
+            if name.lower() == b'content-length':
+                length = value.decode('latin-1')
+        if length is not None and (not length.isdigit() or int(length) > self.limit):
+            response = PlainTextResponse('Request body is too large', status_code=413)
+            await response(scope, receive, send)
+            return
+
         body = bytearray()
         while True:
             message = await receive()
@@ -1161,14 +1333,7 @@ class RequestBodyLimitMiddleware:
                 return
             chunk = message.get('body', b'')
             if len(chunk) > self.limit - len(body):
-                response = PlainTextResponse(
-                    'Request body is too large', status_code=413,
-                    headers={
-                        'Cross-Origin-Resource-Policy': 'same-origin',
-                        'X-Content-Type-Options': 'nosniff',
-                        'Cache-Control': 'no-store',
-                    },
-                )
+                response = PlainTextResponse('Request body is too large', status_code=413)
                 await response(scope, receive, send)
                 return
             body.extend(chunk)
@@ -1182,29 +1347,55 @@ class RequestBodyLimitMiddleware:
             if pending:
                 pending = False
                 return {'type': 'http.request', 'body': bytes(body), 'more_body': False}
-            return {'type': 'http.disconnect'}
+            return await receive()
 
         await self.app(scope, replay_body, send)
 
 
-@app.middleware('http')
-async def local_only(request: Request, call_next):
-    if request.url.path.startswith('/api') and request.method in ('POST', 'PUT', 'PATCH'):
-        length = request.headers.get('content-length')
-        if length and (not length.isdigit() or int(length) > MAX_REQUEST_BYTES):
-            return PlainTextResponse('Request body is too large', status_code=413)
-    origin = request.headers.get('origin')
-    if origin and origin not in (f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'):
-        return PlainTextResponse('Local requests only', status_code=403)
-    response = await call_next(request)
-    response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    if request.url.path.startswith('/api'):
-        response.headers['Cache-Control'] = 'no-store'
-    return response
+class LocalOnlyMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            await self.app(scope, receive, send)
+            return
+        path = scope.get('path', '')
+        origin = None
+        for name, value in scope.get('headers', []):
+            if name.lower() == b'origin':
+                origin = value.decode('latin-1')
+        if origin and origin not in (f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'):
+            headers = {
+                'Cross-Origin-Resource-Policy': 'same-origin',
+                'X-Content-Type-Options': 'nosniff',
+            }
+            if path.startswith('/api'):
+                headers['Cache-Control'] = 'no-store'
+            response = PlainTextResponse('Local requests only', status_code=403, headers=headers)
+            await response(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message['type'] == 'http.response.start':
+                headers = [
+                    (name, value) for name, value in message.get('headers', [])
+                    if name.lower() not in (b'cross-origin-resource-policy', b'x-content-type-options')
+                    and not (path.startswith('/api') and name.lower() == b'cache-control')
+                ]
+                headers.append((b'cross-origin-resource-policy', b'same-origin'))
+                headers.append((b'x-content-type-options', b'nosniff'))
+                if path.startswith('/api'):
+                    headers.append((b'cache-control', b'no-store'))
+                message = {**message, 'headers': headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 app.add_middleware(RequestBodyLimitMiddleware, limit=MAX_REQUEST_BYTES)
+app.add_middleware(LocalOnlyMiddleware)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1', 'localhost'])
 
 
 @app.post('/api/canny-preview')
@@ -1514,9 +1705,8 @@ async def update_history(request: UpdateHistory):
 
 
 def trash_history(ids):
-    available = {record['id'] for record in history('1')}
-    requested = set(ids)
-    if len(requested) != len(ids) or not requested.issubset(available):
+    records = {image_id: history_record(OUTPUT / image_id) for image_id in ids}
+    if len(records) != len(ids) or any(record is None for record in records.values()):
         raise HTTPException(409, '历史记录已更新，请核对后再删除。')
     folders = [OUTPUT / image_id for image_id in ids]
     allowed = {'image.png', 'thumb.jpg', 'params.json', '.DS_Store'}
@@ -1530,20 +1720,37 @@ def trash_history(ids):
         raise OSError('Some history folders could not be moved to Trash')
 
 
+def _job_references_deleted(job, deleted):
+    if not job or job.get('mode') == 'vision':
+        return False
+    ids = []
+    if job.get('state') == 'done':
+        ids.extend((job['id'], job.get('result_id')))
+    if isinstance(job.get('first'), dict):
+        ids.append(job['first'].get('id'))
+    return bool({image_id for image_id in ids if image_id} & deleted)
+
+
 @app.post('/api/history/clear')
 async def clear_history(request: ClearHistory):
     async with app.state.control_lock:
         require_idle()
         app.state.clearing = True
     try:
-        await asyncio.to_thread(trash_history, request.ids)
+        task = asyncio.create_task(asyncio.to_thread(trash_history, request.ids))
+        _, cancelled = await await_task_with_cancel(task)
+        if cancelled:
+            raise asyncio.CancelledError
         return {'cleared': len(request.ids)}
     except (OSError, subprocess.SubprocessError):
         raise HTTPException(500, '部分记录未能移到废纸篓，请检查剩余记录后重试。') from None
     finally:
-        job = app.state.job
-        if job and not (OUTPUT / job['id']).exists():
+        deleted = {image_id for image_id in request.ids if not (OUTPUT / image_id).exists()}
+        if _job_references_deleted(app.state.job, deleted):
             app.state.job = None
+        for job_id, entry in list(app.state.terminal_jobs.items()):
+            if _job_references_deleted(entry['job'], deleted):
+                del app.state.terminal_jobs[job_id]
         app.state.history_revision += 1
         app.state.clearing = False
 

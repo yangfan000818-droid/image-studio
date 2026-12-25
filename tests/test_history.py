@@ -1,5 +1,8 @@
+import asyncio
 import json
+import shutil
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -36,6 +39,16 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get('/api/history' + query)
         self.assertEqual(response.status_code, 200)
         return response.json()
+
+    def fake_trash(self):
+        def run(args, **kwargs):
+            self.assertEqual(args[0], '/usr/bin/trash')
+            for folder in args[1:]:
+                shutil.rmtree(folder)
+        return patch.object(server.subprocess, 'run', side_effect=run)
+
+    async def clear(self, *ids):
+        return await self.client.post('/api/history/clear', json={'ids': list(ids)})
 
     async def test_history_opt_in_keeps_hidden_results_addressable(self):
         self.save(self.older)
@@ -116,7 +129,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_generation_carries_metadata_through_save(self):
         async def fake_generate(job, source_data, retry):
-            job['mode'] = 'text_to_image'
+            job['mode'] = 'text-to-image'
             job['width'] = job['height'] = 16
             folder = self.output / '.work'
             folder.mkdir()
@@ -133,3 +146,144 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         record = json.loads((self.output / image_id / 'params.json').read_text())
         self.assertEqual(record['group'], '候选')
         self.assertTrue(record['hidden'])
+
+    async def test_clear_history_validates_strict_payload(self):
+        folder = self.save(self.older)
+        before = (folder / 'params.json').read_bytes()
+        for payload in ({'ids': ['../elsewhere']}, {'ids': [self.older], 'extra': 1},
+                        {'ids': []}, {'ids': 'not-a-list'}, {'ids': [123]}):
+            with self.subTest(payload=payload):
+                response = await self.client.post('/api/history/clear', json=payload)
+                self.assertEqual(response.status_code, 422)
+        self.assertTrue(folder.exists())
+        self.assertEqual((folder / 'params.json').read_bytes(), before)
+        self.assertFalse(server.app.state.clearing)
+
+    async def test_clear_history_rejects_conflicting_selection(self):
+        folder = self.save(self.older)
+        extra = self.save(self.newer)
+        (extra / 'notes.txt').write_text('x')
+        linked_folder = self.save('20261225-100004-a0000004')
+        (linked_folder / 'thumb.jpg').unlink()
+        (linked_folder / 'thumb.jpg').symlink_to(folder / 'thumb.jpg')
+        symlinked = self.output / '20261225-100005-a0000005'
+        symlinked.symlink_to(folder)
+        with self.fake_trash() as trash:
+            for ids in ([self.older, self.missing], [self.older, self.older],
+                        [self.newer], [linked_folder.name], [symlinked.name]):
+                with self.subTest(ids=ids):
+                    response = await self.clear(*ids)
+                    self.assertEqual(response.status_code, 409)
+            trash.assert_not_called()
+        self.assertTrue(folder.exists())
+        self.assertTrue(extra.exists())
+        self.assertFalse(server.app.state.clearing)
+
+    async def test_clear_history_rejects_busy_server(self):
+        self.save(self.older)
+        server.app.state.clearing = True
+        try:
+            response = await self.clear(self.older)
+        finally:
+            server.app.state.clearing = False
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json()['detail'], '正在清除历史')
+        server.app.state.worker = asyncio.create_task(asyncio.sleep(10))
+        try:
+            response = await self.clear(self.older)
+        finally:
+            server.app.state.worker.cancel()
+            await asyncio.gather(server.app.state.worker, return_exceptions=True)
+            server.app.state.worker = None
+        self.assertEqual(response.status_code, 409)
+        self.assertIn('已有生图或看图任务正在运行', response.json()['detail'])
+        self.assertTrue((self.output / self.older).exists())
+
+    async def test_clear_history_uses_targeted_lookup(self):
+        self.save(self.older)
+        self.save(self.newer)
+        with self.fake_trash() as trash, patch.object(server, 'history') as full_history:
+            response = await self.clear(self.older, self.newer)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'cleared': 2})
+        full_history.assert_not_called()
+        trash.assert_called_once()
+        self.assertEqual(trash.call_args.args[0],
+                         ['/usr/bin/trash', self.output / self.older, self.output / self.newer])
+        self.assertFalse((self.output / self.older).exists())
+        self.assertFalse((self.output / self.newer).exists())
+        self.assertEqual(server.app.state.history_revision, 1)
+        self.assertFalse(server.app.state.clearing)
+
+    async def test_clear_history_cancellation_waits_for_trash_thread(self):
+        self.save(self.older)
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def blocking_trash(ids):
+            started.set()
+            release.wait(5)
+            finished.set()
+
+        with patch.object(server, 'trash_history', blocking_trash):
+            task = asyncio.create_task(self.client.post(
+                '/api/history/clear', json={'ids': [self.older]}))
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            self.assertTrue(server.app.state.clearing)
+            task.cancel()
+            await asyncio.sleep(0.05)
+            self.assertTrue(server.app.state.clearing)
+            self.assertEqual(server.app.state.history_revision, 0)
+            self.assertFalse(finished.is_set())
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(finished.is_set())
+        self.assertFalse(server.app.state.clearing)
+        self.assertEqual(server.app.state.history_revision, 1)
+        self.assertTrue((self.output / self.older).exists())
+
+    async def test_clear_history_preserves_vision_and_error_jobs(self):
+        self.save(self.older)
+        self.save(self.newer)
+        with self.fake_trash():
+            vision = {'id': self.missing, 'state': 'done', 'mode': 'vision'}
+            server.app.state.job = vision
+            response = await self.clear(self.older)
+            self.assertEqual(response.status_code, 200)
+            self.assertIs(server.app.state.job, vision)
+            error = {'id': self.missing, 'state': 'error', 'mode': 'text-to-image'}
+            server.app.state.job = error
+            response = await self.clear(self.newer)
+            self.assertEqual(response.status_code, 200)
+            self.assertIs(server.app.state.job, error)
+
+    async def test_clear_history_drops_retry_job_and_terminal_entry(self):
+        self.save(self.newer)
+        job = {'id': self.older, 'result_id': self.newer, 'state': 'done',
+               'mode': 'text-to-image', 'first': {'id': self.older}, 'attempt': 2}
+        unrelated = {'id': self.missing, 'state': 'done', 'mode': 'text-to-image'}
+        server.app.state.job = job
+        server.remember_terminal_job(job)
+        server.remember_terminal_job(unrelated)
+        with self.fake_trash():
+            response = await self.clear(self.newer)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(server.app.state.job)
+        self.assertNotIn(self.older, server.app.state.terminal_jobs)
+        self.assertIn(self.missing, server.app.state.terminal_jobs)
+        response = await self.client.get(f'/api/jobs/{self.older}')
+        self.assertEqual(response.status_code, 404)
+
+    async def test_clear_history_drops_failed_retry_referencing_first_image(self):
+        self.save(self.older)
+        job = {'id': self.older, 'state': 'error', 'mode': 'text-to-image',
+               'first': {'id': self.older}, 'attempt': 2}
+        server.app.state.job = job
+        server.remember_terminal_job(job)
+        with self.fake_trash():
+            response = await self.clear(self.older)
+        self.assertEqual(response.status_code, 200)
+        self.assertIsNone(server.app.state.job)
+        self.assertNotIn(self.older, server.app.state.terminal_jobs)

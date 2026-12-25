@@ -10,6 +10,7 @@ import time
 import httpx
 
 from server import LORA_DIR, LORA_IDS, LoraError, load_lora_manifest, verify_lora
+from script import lora_compat
 
 
 def fetch_part(entry, output, digest):
@@ -82,6 +83,12 @@ async def main():
             else:
                 print(f'{ident} 下载中', flush=True)
                 download(entry)
+            try:
+                unmatched = lora_compat.unmatched_mflux_keys(LORA_DIR / entry['file'])
+            except ImportError:
+                unmatched = []
+            if unmatched:
+                raise ValueError(f'存在 {len(unmatched)} 个不被 mflux 支持的权重键')
             print(f'{ident} 校验通过', flush=True)
         except (LoraError, OSError, ValueError, httpx.HTTPError) as exc:
             failed = True
