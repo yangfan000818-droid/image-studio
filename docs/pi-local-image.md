@@ -74,11 +74,11 @@ Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lor
 
 | 目录 | 模板 | 尺寸 | 说明 |
 | --- | --- | --- | --- |
-| `aurora` | [`aurora-dream`](../script/aurora/aurora-dream.json) | 1024 × 1280 | 极光旧梦 · 厚涂逆光光效，默认 `impasto` 0.8；`style_recipe` 按 `medium`（半写实 2.5D 默认 / 二次元 / 写实摄影）× `light_mood`（暖金逆光、冷暖对比、冷色高调、极光夜空、暗场高对比、阴天漫射）× `shot`（竖幅人像 / 横幅大场景）三轴拼词，默认 `warm-backlight` 走半写实 2.5D 暖金逆光；内置暖金逆光、金色光柱、暗场强轮廓光、冷色冰晶、极光夜空、雪山古风、复古胶片、海边夕阳、暗色珠宝、白绒初雪写实 10 个轻量 `presets`（金色光柱与暗场档为 1280 × 720 横幅） |
+| `aurora` | [`aurora-dream`](../script/aurora/aurora-dream.json) | 1024 × 1280（默认）；实测 1536 × 1920 | 极光旧梦 · 厚涂逆光光效，默认 `impasto` 0.8；`style_recipe` 按 `medium`（半写实 2.5D 默认 / 二次元 / 写实摄影）× `light_mood`（冷色逆光、暖金逆光、冷暖对比、冷色高调、极光夜空、暗场高对比、阴天漫射）× `shot`（竖幅人像 / 横幅大场景）三轴拼词，默认 `cool-backlight` 走半写实 2.5D 冷色逆光（默认不写极光）；内置冷色逆光、暖金逆光、金色光柱、暗场强轮廓光、冷色冰晶、极光夜空、雪山古风、复古胶片、海边夕阳、暗色珠宝、白绒初雪写实 11 个轻量 `presets`（金色光柱与暗场档为 1280 × 720 横幅，`1536 × 1920` 已实测可用） |
 
 模板记录成图时的 `lora`、`lora_scale`、`width`、`height`、`steps`、`prompt` 和 `review_prompt`（可选 `seed`，不选 LoRA 时 `lora`、`lora_scale` 为 `null`），`prompt` 逐字来自该次成图的 `params.json`，成图带 `review_prompt` 时一并照录，否则按画面描述补写。`swap_hints` 写明改哪一段可以换场景、表情、气质和画幅，`lessons` 记录本次调参得到的措辞结论，`verified` 记录已稳定项，`unstable` 记录逐次波动项，二者均可省略。同一目录或不同目录可以放任意多个模板。
 
-模板分两类。主体/构图模板锁定难调的姿势、比例和表情：改稿时只替换 `swap_hints` 指名的那一段，其余原文保留，同时追加多条硬约束会让成图整体退化，已经拿到的比例和脸型会一起丢失。`aurora` 是风格/光效模板，多出 `kind: "style"` 和 `style_recipe`：`axes` 按 `medium`（`semi_real` 半写实 2.5D 默认、`anime` 二次元、`photo_real` 写实摄影）× `light_mood`（6 种互斥光色）× `shot`（竖幅/横幅）定义可拼接词块，`presets` 是轻量指针（默认 `warm-backlight` 走半写实 2.5D 暖金逆光，贴合重点参考四格）。复用模板时按 `assembly_rule` 拼接：保留所选轴的 `opening`/`lighting`/`finish`/`suffix` 与 `lora`/`lora_scale`，整段替换为新题材的主体、动作、环境与画内光源出处，按 `forbid` 排除互斥词，并依 `review_clause` 重写 `review_prompt`，不要把基准样张的旧道具带入新画面；`presets` 收录各光效风味及各自实测样张/参数覆盖（`alt_lora`），`flavor` 可切换复古油画或半写实 CG 措辞，换档只换轴、不混写媒介与光色（`overcast-cool` 仅允许 `photo_real`）；`source_image`（`extra_source_images` 为其余样张）只用于回查原图，不作为参考图传入。
+模板分两类。主体/构图模板锁定难调的姿势、比例和表情：改稿时只替换 `swap_hints` 指名的那一段，其余原文保留，同时追加多条硬约束会让成图整体退化，已经拿到的比例和脸型会一起丢失。`aurora` 是风格/光效模板，多出 `kind: "style"` 和 `style_recipe`：`axes` 按 `medium`（`semi_real` 半写实 2.5D 默认、`anime` 二次元、`photo_real` 写实摄影）× `light_mood`（7 种互斥光色）× `shot`（竖幅/横幅）定义可拼接词块，`presets` 是轻量指针（默认 `cool-backlight` 走半写实 2.5D 冷色逆光，默认不写极光；极光仅在 `aurora-night` 或明确要求极光夜空时出现）。复用模板时按 `assembly_rule` 拼接：保留所选轴的 `opening`/`lighting`/`finish`/`suffix` 与 `lora`/`lora_scale`，整段替换为新题材的主体、动作、环境与画内光源出处，按 `forbid` 排除互斥词，并依 `review_clause` 重写 `review_prompt`，不要把基准样张的旧道具带入新画面；`presets` 收录各光效风味及各自实测样张/参数覆盖（`alt_lora`），`flavor` 可切换复古油画或半写实 CG 措辞，换档只换轴、不混写媒介与光色（`overcast-cool` 仅允许 `photo_real`）；`source_image`（`extra_source_images` 为其余样张）只用于回查原图，不作为参考图传入。
 
 ## 独立看图和成图复核
 
