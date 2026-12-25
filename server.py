@@ -1315,6 +1315,7 @@ async def lifespan(app):
     app.state.worker = None
     app.state.submission = None
     app.state.clearing = False
+    app.state.history_updating = False
     app.state.history_revision = 0
     app.state.job = None
     app.state.active_source = None
@@ -1503,10 +1504,44 @@ def active_job_source(image_id: str):
     raise HTTPException(404)
 
 
-def require_idle():
+def _worker_active():
+    worker = app.state.worker
+    return bool(worker and not worker.done())
+
+
+def _active_job_protected_ids():
+    if not _worker_active():
+        return set()
+    protected = set()
+    job = app.state.job
+    if isinstance(job, dict):
+        for key in ('id', 'result_id', 'source_image_id'):
+            value = job.get(key)
+            if isinstance(value, str) and value:
+                protected.add(value)
+        if isinstance(job.get('first'), dict):
+            value = job['first'].get('id')
+            if isinstance(value, str) and value:
+                protected.add(value)
+    active_source = getattr(app.state, 'active_source', None)
+    if (isinstance(active_source, tuple) and len(active_source) >= 2
+            and isinstance(active_source[1], Path)
+            and active_source[1].parent.parent == OUTPUT
+            and ID_PATTERN.fullmatch(active_source[1].parent.name)):
+        protected.add(active_source[1].parent.name)
+    return protected
+
+
+def require_history_idle():
     if app.state.clearing:
         raise HTTPException(409, '正在清除历史')
-    if app.state.submission or (app.state.worker and not app.state.worker.done()):
+    if getattr(app.state, 'history_updating', False):
+        raise HTTPException(409, '正在更新历史记录')
+
+
+def require_idle():
+    require_history_idle()
+    if app.state.submission or _worker_active():
         raise HTTPException(409, '已有生图或看图任务正在运行')
 
 
@@ -1735,29 +1770,33 @@ def update_history_records(ids, updates):
 async def update_history(request: UpdateHistory):
     updates = request.model_dump(exclude={'ids'}, exclude_unset=True)
     async with app.state.control_lock:
-        require_idle()
-        try:
-            records, cancelled = await await_task_with_cancel(asyncio.create_task(asyncio.to_thread(
-                update_history_records, request.ids, updates)))
-            snapshots = [app.state.job, *(entry['job'] for entry in app.state.terminal_jobs.values())]
-            for job in snapshots:
-                if not job or job.get('mode') == 'vision':
-                    continue
-                record = records.get(job.get('result_id', job['id']))
-                if record is None:
-                    continue
-                for key in updates:
-                    if key in record:
-                        job[key] = record[key]
-                    else:
-                        job.pop(key, None)
-            if cancelled:
-                raise asyncio.CancelledError
-            return {'updated': len(records)}
-        except OSError:
-            raise HTTPException(500, '未能更新全部记录，请刷新图库后重试。') from None
-        finally:
-            app.state.history_revision += 1
+        require_history_idle()
+        app.state.history_updating = True
+    try:
+        records, cancelled = await await_task_with_cancel(asyncio.create_task(asyncio.to_thread(
+            update_history_records, request.ids, updates)))
+        active_job = app.state.job if _worker_active() else None
+        snapshots = [app.state.job, *(entry['job'] for entry in app.state.terminal_jobs.values())]
+        for job in snapshots:
+            if (not job or job is active_job or job.get('mode') == 'vision'
+                    or job.get('state') != 'done'):
+                continue
+            record = records.get(job.get('result_id', job['id']))
+            if record is None:
+                continue
+            for key in updates:
+                if key in record:
+                    job[key] = record[key]
+                else:
+                    job.pop(key, None)
+        if cancelled:
+            raise asyncio.CancelledError
+        return {'updated': len(records)}
+    except OSError:
+        raise HTTPException(500, '未能更新全部记录，请刷新图库后重试。') from None
+    finally:
+        app.state.history_revision += 1
+        app.state.history_updating = False
 
 
 def trash_history(ids):
@@ -1790,7 +1829,10 @@ def _job_references_deleted(job, deleted):
 @app.post('/api/history/clear')
 async def clear_history(request: ClearHistory):
     async with app.state.control_lock:
-        require_idle()
+        require_history_idle()
+        if set(request.ids) & _active_job_protected_ids():
+            raise HTTPException(409, '选中的图片正关联当前运行中的任务，请待任务结束后再删除。')
+        was_worker_active = _worker_active()
         app.state.clearing = True
     try:
         task = asyncio.create_task(asyncio.to_thread(trash_history, request.ids))
@@ -1802,7 +1844,7 @@ async def clear_history(request: ClearHistory):
         raise HTTPException(500, '部分记录未能移到废纸篓，请检查剩余记录后重试。') from None
     finally:
         deleted = {image_id for image_id in request.ids if not (OUTPUT / image_id).exists()}
-        if _job_references_deleted(app.state.job, deleted):
+        if not was_worker_active and not _worker_active() and _job_references_deleted(app.state.job, deleted):
             app.state.job = None
         for job_id, entry in list(app.state.terminal_jobs.items()):
             if _job_references_deleted(entry['job'], deleted):

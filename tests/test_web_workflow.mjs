@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   MODAL_ZOOM_STEPS, stepZoom, fitBox, sharedJobSummary,
-  DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
+  DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, historyActionsDisabled, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
   reversePayload, sampling, studioClientId, workflowNodes
 } from '../web/workflow.mjs'
 
@@ -52,6 +52,16 @@ test('history only opts into hidden records with the explicit query and groups b
     { group: '海报', records: [recent, older] }, { records: [ungrouped] },
     { group: '海报 B', records: [other] }
   ])
+})
+
+test('history actions depend on connection, clearing and selection, not on an active job', () => {
+  assert.equal(historyActionsDisabled({ online: true, busy: false, count: 1 }), false)
+  assert.equal(historyActionsDisabled({ online: true, busy: false, count: 12 }), false)
+  assert.equal(historyActionsDisabled({ online: false, busy: false, count: 1 }), true)
+  assert.equal(historyActionsDisabled({ online: true, busy: true, count: 1 }), true)
+  for (const count of [0, -1, 2.5, NaN, undefined, null, '1']) {
+    assert.equal(historyActionsDisabled({ online: true, busy: false, count }), true)
+  }
 })
 
 test('a blocked mode, required review or missing LoRA does not silently fall back', () => {

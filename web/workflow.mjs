@@ -74,6 +74,10 @@ export function generationPayload(settings) {
 
 export const showsHiddenHistory = search => new URLSearchParams(search).get('show_hidden') === '1'
 
+export function historyActionsDisabled({ online, busy, count }) {
+  return !online || Boolean(busy) || !(Number.isInteger(count) && count > 0)
+}
+
 export function groupHistory(records) {
   const sections = []
   const groups = new Map()

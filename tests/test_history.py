@@ -188,16 +188,241 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             server.app.state.clearing = False
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()['detail'], '正在清除历史')
+
+        server.app.state.history_updating = True
+        try:
+            responses = [
+                await self.clear(self.older),
+                await self.client.post('/api/history/update', json={'ids': [self.older], 'hidden': True}),
+                await self.client.post('/api/generate', json={'prompt': 'test'}),
+                await self.client.post('/api/vision', json={'image_id': self.older, 'question': 'test'}),
+            ]
+        finally:
+            server.app.state.history_updating = False
+        for response in responses:
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()['detail'], '正在更新历史记录')
+        self.assertTrue((self.output / self.older).exists())
+
+        job = {'id': self.missing, 'state': 'loading', 'mode': 'text-to-image'}
+        server.app.state.job = job
         server.app.state.worker = asyncio.create_task(asyncio.sleep(10))
         try:
-            response = await self.clear(self.older)
+            response = await self.client.post('/api/history/update', json={
+                'ids': [self.older], 'hidden': True})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'updated': 1})
+            self.assertIs(server.app.state.job, job)
+            self.assertNotIn('hidden', job)
+            self.assertTrue(json.loads((self.output / self.older / 'params.json').read_text())['hidden'])
+
+            with self.fake_trash():
+                response = await self.clear(self.older)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'cleared': 1})
+            self.assertIs(server.app.state.job, job)
+            self.assertFalse((self.output / self.older).exists())
         finally:
             server.app.state.worker.cancel()
             await asyncio.gather(server.app.state.worker, return_exceptions=True)
             server.app.state.worker = None
-        self.assertEqual(response.status_code, 409)
-        self.assertIn('已有生图或看图任务正在运行', response.json()['detail'])
-        self.assertTrue((self.output / self.older).exists())
+            server.app.state.job = None
+
+    async def test_running_vision_job_protects_source_image(self):
+        for use_source_id, use_active_source in ((True, False), (False, True)):
+            with self.subTest(use_source_id=use_source_id, use_active_source=use_active_source):
+                for folder in list(self.output.iterdir()):
+                    shutil.rmtree(folder)
+                folder = self.save(self.older)
+                self.save(self.newer)
+                job = {'id': self.missing, 'state': 'reviewing', 'mode': 'vision'}
+                if use_source_id:
+                    job['source_image_id'] = self.older
+                if use_active_source:
+                    server.app.state.active_source = (job['id'], folder / 'image.png')
+                else:
+                    server.app.state.active_source = None
+                server.app.state.job = job
+                server.app.state.worker = asyncio.create_task(asyncio.sleep(10))
+                try:
+                    with self.fake_trash() as trash:
+                        response = await self.clear(self.older)
+                        trash.assert_not_called()
+                    self.assertEqual(response.status_code, 409)
+                    self.assertIn('选中的图片正关联当前运行中的任务', response.json()['detail'])
+                    self.assertTrue(folder.exists())
+
+                    response = await self.client.post('/api/history/update', json={
+                        'ids': [self.older], 'hidden': True})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {'updated': 1})
+                    self.assertIs(server.app.state.job, job)
+                    self.assertNotIn('hidden', job)
+                    self.assertTrue(json.loads((folder / 'params.json').read_text())['hidden'])
+
+                    with self.fake_trash():
+                        response = await self.clear(self.newer)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.json(), {'cleared': 1})
+                    self.assertFalse((self.output / self.newer).exists())
+                    self.assertIs(server.app.state.job, job)
+                finally:
+                    server.app.state.worker.cancel()
+                    await asyncio.gather(server.app.state.worker, return_exceptions=True)
+                    server.app.state.worker = None
+                    server.app.state.job = None
+                    server.app.state.active_source = None
+
+    async def test_running_retry_job_protects_first_image(self):
+        folder = self.save(self.older)
+        self.save(self.newer)
+        job = {'id': self.older, 'result_id': self.missing, 'first': {'id': self.older},
+               'attempt': 2, 'state': 'loading', 'mode': 'text-to-image'}
+        server.app.state.job = job
+        server.app.state.worker = asyncio.create_task(asyncio.sleep(10))
+        try:
+            with self.fake_trash() as trash:
+                response = await self.clear(self.older)
+                trash.assert_not_called()
+            self.assertEqual(response.status_code, 409)
+            self.assertIn('选中的图片正关联当前运行中的任务', response.json()['detail'])
+            self.assertIs(server.app.state.job, job)
+            self.assertTrue(folder.exists())
+
+            response = await self.client.post('/api/history/update', json={
+                'ids': [self.older], 'group': '候选'})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(json.loads((folder / 'params.json').read_text())['group'], '候选')
+            self.assertIs(server.app.state.job, job)
+            self.assertNotIn('group', job)
+
+            with self.fake_trash():
+                response = await self.clear(self.newer)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'cleared': 1})
+            self.assertIs(server.app.state.job, job)
+            self.assertFalse((self.output / self.newer).exists())
+        finally:
+            server.app.state.worker.cancel()
+            await asyncio.gather(server.app.state.worker, return_exceptions=True)
+            server.app.state.worker = None
+            server.app.state.job = None
+
+    async def test_history_io_does_not_block_cancel(self):
+        self.save(self.older)
+        running_id = self.missing
+
+        started = threading.Event()
+        release = threading.Event()
+        original_update = server.update_history_records
+
+        def blocking_update(ids, updates):
+            started.set()
+            release.wait(5)
+            return original_update(ids, updates)
+
+        job = {'id': running_id, 'state': 'loading', 'mode': 'text-to-image'}
+        server.app.state.job = job
+        server.app.state.worker = asyncio.create_task(asyncio.sleep(10))
+        try:
+            with patch.object(server, 'update_history_records', blocking_update):
+                task = asyncio.create_task(self.client.post(
+                    '/api/history/update', json={'ids': [self.older], 'hidden': True}))
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                self.assertTrue(server.app.state.history_updating)
+                response = await asyncio.wait_for(
+                    self.client.post(f'/api/cancel/{running_id}'), 2)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()['state'], 'cancelled')
+                self.assertEqual(job['state'], 'cancelled')
+                release.set()
+                response = await asyncio.wait_for(task, 2)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'updated': 1})
+            self.assertFalse(server.app.state.history_updating)
+            self.assertEqual(server.app.state.history_revision, 1)
+        finally:
+            release.set()
+            worker = server.app.state.worker
+            if worker and not worker.done():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            server.app.state.worker = None
+            server.app.state.job = None
+
+        self.save(self.newer)
+        started = threading.Event()
+        release = threading.Event()
+
+        def blocking_trash(ids):
+            started.set()
+            release.wait(5)
+            for image_id in ids:
+                shutil.rmtree(self.output / image_id)
+
+        job = {'id': running_id, 'state': 'loading', 'mode': 'text-to-image'}
+        server.app.state.job = job
+        server.app.state.worker = asyncio.create_task(asyncio.sleep(10))
+        try:
+            with patch.object(server, 'trash_history', blocking_trash):
+                task = asyncio.create_task(self.clear(self.newer))
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                self.assertTrue(server.app.state.clearing)
+                response = await asyncio.wait_for(
+                    self.client.post(f'/api/cancel/{running_id}'), 2)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(job['state'], 'cancelled')
+                release.set()
+                response = await asyncio.wait_for(task, 2)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), {'cleared': 1})
+            self.assertFalse(server.app.state.clearing)
+            self.assertFalse((self.output / self.newer).exists())
+            self.assertEqual(server.app.state.history_revision, 2)
+        finally:
+            release.set()
+            worker = server.app.state.worker
+            if worker and not worker.done():
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
+            server.app.state.worker = None
+            server.app.state.job = None
+            server.app.state.active_source = None
+
+    async def test_update_history_cancellation_waits_for_thread(self):
+        self.save(self.older)
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def blocking_update(ids, updates):
+            started.set()
+            release.wait(5)
+            finished.set()
+            return {}
+
+        with patch.object(server, 'update_history_records', blocking_update):
+            task = asyncio.create_task(self.client.post(
+                '/api/history/update', json={'ids': [self.older], 'hidden': True}))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                self.assertTrue(server.app.state.history_updating)
+                task.cancel()
+                await asyncio.sleep(0.05)
+                self.assertTrue(server.app.state.history_updating)
+                self.assertEqual(server.app.state.history_revision, 0)
+                self.assertFalse(finished.is_set())
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 2)
+            finally:
+                release.set()
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(finished.is_set())
+        self.assertFalse(server.app.state.history_updating)
+        self.assertEqual(server.app.state.history_revision, 1)
 
     async def test_clear_history_uses_targeted_lookup(self):
         self.save(self.older)

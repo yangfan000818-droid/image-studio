@@ -1,9 +1,10 @@
 import {
   MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
   renderMode, renderBlock, renderPreviewView, generationPayload, showsHiddenHistory, groupHistory,
+  historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
   stepZoom, fitBox, sharedJobSummary
-} from './workflow.mjs?v=8'
+} from './workflow.mjs?v=9'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -155,6 +156,7 @@ let polling = false
 let pollSoon = false
 
 let clearing = false
+let historyEpoch = 0
 let historyLoaded = false
 let historyRevision
 let canvasResult
@@ -818,9 +820,9 @@ function updateSelection(updateTiles = false) {
   el('#history-actions').hidden = !marked
   el('#select-all').disabled = clearing
   text(el('#select-all'), size && count === size ? '取消全选' : '全选')
-  const blocked = !online || isActive(run?.job) || clearing
+  const disabled = historyActionsDisabled({ online, busy: clearing, count })
   const selected = marked ? [...marked].map(id => historyRecords.get(id)) : []
-  el('#clear-history').disabled = el('#group-history').disabled = el('#hide-history').disabled = blocked || !count
+  el('#clear-history').disabled = el('#group-history').disabled = el('#hide-history').disabled = disabled
   text(el('#hide-history'), count && selected.every(record => record?.hidden === true) ? '取消隐藏' : '隐藏')
   text(el('#clear-history'), '删除 (' + count + ')')
   if (!updateTiles) return
@@ -894,9 +896,9 @@ function renderHistorySections(sections) {
   el('#history-groups').replaceChildren(names)
 }
 
-async function refreshHistory(expected = revision) {
+async function refreshHistory(expected = revision, expectedHistory = historyEpoch) {
   const data = await api(showHidden ? 'history?show_hidden=1' : 'history')
-  if (expected !== revision) return false
+  if (expected !== revision || clearing || expectedHistory !== historyEpoch) return false
   if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
   const sections = groupHistory(data.filter(item => isJobId(item?.id)).map(historyRecord))
   const records = sections.flatMap(section => section.records)
@@ -907,7 +909,7 @@ async function refreshHistory(expected = revision) {
   if (previewId && !present.has(previewId)) {
     try { privatePreview = historyRecord(await api('history/' + previewId)) }
     catch (error) { if (error.status !== 404) throw error }
-    if (expected !== revision) return false
+    if (expected !== revision || clearing || expectedHistory !== historyEpoch) return false
   }
   if (marked && [...marked].some(id => !present.has(id))) {
     clearDialog.close()
@@ -1189,11 +1191,12 @@ async function poll() {
     await reconcileJob(status.job, expected)
     if (expected !== revision) return
     updateUI()
+    const expectedHistory = historyEpoch
     if (!clearing && (!historyLoaded || historyRevision !== status.history_revision || wantedResult)) {
       try {
-        if (await refreshHistory(expected)) historyRevision = status.history_revision
+        if (await refreshHistory(expected, expectedHistory)) historyRevision = status.history_revision
       } catch {
-        if (expected === revision && !historyLoaded) text(el('#history-empty'), '未能载入图库，将自动重试。')
+        if (expected === revision && expectedHistory === historyEpoch && !historyLoaded) text(el('#history-empty'), '未能载入图库，将自动重试。')
       }
     }
   } finally {
@@ -1693,8 +1696,9 @@ el('#hide-history').onclick = () => {
   void changeHistory({ ids, hidden }, hidden ? '已隐藏' : '已取消隐藏')
 }
 async function changeHistory(payload, label) {
+  if (!online || clearing) return
   clearing = true
-  revision++
+  historyEpoch++
   updateUI()
   updateSelection(true)
   text(el('#history-status'), '正在更新图库…')
@@ -1711,7 +1715,9 @@ async function changeHistory(payload, label) {
     updateUI()
     updateSelection(true)
     requestPoll()
-    el('#select-history').focus({ preventScroll: true })
+    if (!document.activeElement || document.activeElement === document.body || el('#library').contains(document.activeElement)) {
+      el('#select-history').focus({ preventScroll: true })
+    }
   }
 }
 el('#clear-history').onclick = () => {
@@ -1724,9 +1730,9 @@ el('#clear-history').onclick = () => {
 el('#keep-history').onclick = () => clearDialog.close()
 async function clearHistory(ids) {
   clearDialog.close()
-  if (isActive(run?.job) || clearing) return
+  if (!online || clearing) return
   clearing = true
-  revision++
+  historyEpoch++
   updateUI()
   updateSelection(true)
   text(el('#history-status'), '正在将选中图片移到废纸篓…')
@@ -1734,6 +1740,7 @@ async function clearHistory(ids) {
     const result = await api('history/clear', { ids }, 65000)
     marked = undefined
     if (ids.includes(wantedResult)) wantedResult = undefined
+    if (ids.includes(sessionHiddenResult)) sessionHiddenResult = undefined
     text(el('#history-status'), '已将 ' + result.cleared + ' 张图片移到废纸篓。')
   } catch (error) {
     text(el('#history-status'), errorText(error))
@@ -1743,7 +1750,9 @@ async function clearHistory(ids) {
     updateUI()
     updateSelection(true)
     requestPoll()
-    el('#select-history').focus({ preventScroll: true })
+    if (!document.activeElement || document.activeElement === document.body || el('#library').contains(document.activeElement)) {
+      el('#select-history').focus({ preventScroll: true })
+    }
   }
 }
 el('#zoom').onclick = el('#result-picture').onclick = () => {
