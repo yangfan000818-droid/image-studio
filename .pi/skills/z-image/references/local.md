@@ -65,7 +65,7 @@
 
 ## 出图模板
 
-模板存放在 `script/<目录>/<模板 ID>.json`（当前清单见 `docs/pi-local-image.md` 的「出图模板」表，如 `script/aurora/aurora-dream.json`），服务端不读取，只有 Pi 复用模板时读。用户点名既有模板或风格（如「极光旧梦」）时，先读取对应 JSON，按 `kind` 区分用法：`style` 风格模板保留 `style_recipe.opening`、`lighting_block` 与 `lora`/`lora_scale`，整段替换题材并重写 `review_prompt`，不要带入基准样张里的旧题材；换光效风味时按档位替换光效词块、光源载体及该档的 `lora`/`lora_scale`/`width`/`height`；`variants` 的 `source_image` 与 `extra_source_images` 只用于选档和回查原图，不作为参考图传入。其他模板按 `swap_hints` 只替换指定段落。
+模板存放在 `script/<目录>/<模板 ID>.json`（当前清单见 `docs/pi-local-image.md` 的「出图模板」表，如 `script/aurora/aurora-dream.json`），服务端不读取，只有 Pi 复用模板时读。用户点名既有模板或风格（如「极光旧梦」）时，先读取对应 JSON，按 `kind` 区分用法：`style` 风格模板读取 `style_recipe` 的 `axes`（`medium` × `light_mood` × `shot`）与 `presets`（默认 `warm-backlight` 为半写实 2.5D 暖金逆光），按 `assembly_rule` 拼接 `opening`/`lighting`/`finish`/`suffix`，整段替换题材并重写 `review_prompt`，不要带入基准样张里的旧道具；换光效风味时按 `presets` 换三轴或 `flavor`，按 `forbid` 排除互斥词（写实档不沿用厚涂、线稿、逆光与圆形光斑词）；`presets` 的 `source_image` 只用于回查原图，不作为参考图传入。其他模板按 `swap_hints` 只替换指定段落。
 
 ## 图生图
 
