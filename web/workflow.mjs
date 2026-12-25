@@ -38,6 +38,13 @@ export function renderPreviewView(mode, hasSource, capabilities) {
   return 'result'
 }
 
+// A new render starts on the generating placeholder and keeps it until its own
+// image arrives, even after the job ends without producing a result.
+export function previewGenerating(run, record, wantedResult) {
+  if (isActive(run?.job) && run.kind === 'render') return true
+  return Boolean(wantedResult) && record?.id !== wantedResult
+}
+
 export function generationPayload(settings) {
   const { mode, source, capabilities, width, height, steps, seed } = settings
   const prompt = settings.prompt.trim()

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   MODAL_ZOOM_STEPS, stepZoom, fitBox, sharedJobSummary,
-  DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, historyActionsDisabled, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
+  DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, historyActionsDisabled, isPiJob, jobPhase, outlineTarget, previewGenerating, renderMode, renderPreviewView, resultImageId, reverseAnswer,
   reversePayload, sampling, studioClientId, workflowNodes
 } from '../web/workflow.mjs'
 
@@ -163,6 +163,22 @@ test('renderPreviewView shows overlay for Canny, original for edit, and result f
   assert.equal(renderPreviewView('text', false, { canny_preview: true }), 'result')
   assert.equal(renderPreviewView('canny', false, { canny_preview: true }), 'result')
   assert.equal(renderPreviewView('edit', false, { canny_preview: false }), 'result')
+})
+
+test('a new render hides the previous canvas result until its own image arrives', () => {
+  const previous = { id: first }
+  const active = { kind: 'render', job: { id: second, state: 'generating' } }
+  const submitted = { kind: 'render', job: { state: 'submitting' } }
+  assert.equal(previewGenerating(active, previous, undefined), true)
+  assert.equal(previewGenerating(active, undefined, undefined), true)
+  assert.equal(previewGenerating(submitted, previous, undefined), true)
+  // The job may finish before the new history entry is rendered.
+  assert.equal(previewGenerating({ kind: 'render', job: { id: second, state: 'done' } }, previous, second), true)
+  assert.equal(previewGenerating({ kind: 'render', job: { id: second, state: 'done' } }, { id: second }, second), false)
+  assert.equal(previewGenerating({ kind: 'render', job: { id: second, state: 'done' } }, previous, undefined), false)
+  assert.equal(previewGenerating(undefined, previous, undefined), false)
+  assert.equal(previewGenerating({ kind: 'reverse', job: { state: 'generating' } }, previous, undefined), false)
+  assert.equal(previewGenerating({ kind: 'vision', job: { state: 'reviewing' } }, previous, undefined), false)
 })
 
 test('modal zoom steps clamp between fit and 4x and snap from off-step values', () => {

@@ -1,10 +1,10 @@
 import {
   MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
-  renderMode, renderBlock, renderPreviewView, generationPayload, showsHiddenHistory, groupHistory,
+  renderMode, renderBlock, renderPreviewView, previewGenerating, generationPayload, showsHiddenHistory, groupHistory,
   historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
   stepZoom, fitBox, sharedJobSummary
-} from './workflow.mjs?v=9'
+} from './workflow.mjs?v=10'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -453,6 +453,11 @@ function showCanvasResult(record, openReport = false) {
   updateControls()
 }
 
+function resetCanvasResult() {
+  wantedResult = undefined
+  if (canvasResult) showCanvasResult(undefined)
+}
+
 function observingExternal() {
   return Boolean(isActive(run?.job) && !run.local)
 }
@@ -728,7 +733,8 @@ function paintPreview() {
   const result = view === 'result'
   const frame = view === 'overlay' && !outline?.ready ? 'original' : view
   const pending = canny && online && outline && !outline.ready && !outline.error
-  const rendering = isActive(run?.job) && run.kind === 'render'
+  const rendering = previewGenerating(run, canvasResult, wantedResult)
+  const showResult = result && Boolean(canvasResult) && !rendering
   const size = sizeField.value.replace('x', ' × ')
   el('#view-switch').hidden = !hasSource
   for (const button of viewButtons) {
@@ -744,8 +750,8 @@ function paintPreview() {
   canvas.toggleAttribute('data-outline-ready', Boolean(outline?.ready))
   canvas.classList.toggle('is-scanning', Boolean(pending && view !== 'original' && !result))
   canvas.classList.toggle('is-rendering', rendering)
-  el('#result-picture').hidden = el('#image-tools').hidden = el('#metadata').hidden = !result || !canvasResult
-  el('#empty').hidden = result ? Boolean(canvasResult) : frame !== 'edges' || Boolean(outline?.ready)
+  el('#result-picture').hidden = el('#image-tools').hidden = el('#metadata').hidden = !showResult
+  el('#empty').hidden = result ? showResult : frame !== 'edges' || Boolean(outline?.ready)
   text(el('#empty-title'), !result ? (pending ? '正在提取轮廓' : '暂无轮廓图') : rendering ? '正在生成成图' : '这里会显示本次成图')
   text(el('#empty-detail'), !result ? '也可以切回原图查看参考。' : rendering ? '可在左侧或顶部查看当前采样进度。' : '生成新图后会显示在这里；点击右侧图库可弹窗查看历史图片。')
 
@@ -1089,6 +1095,7 @@ function applyJob(target, job) {
   target.job = { ...job, client_id: job.client_id ?? target.job.client_id }
   target.checking = false
   run = target
+  if (active && target.kind === 'render') resetCanvasResult()
   if (target.local && target.kind === 'render' && !target.jobAccepted && isJobId(job.id)) {
     target.jobAccepted = true
     hideResultField.checked = false
@@ -1220,6 +1227,7 @@ async function submit(kind, payload, button) {
     if (galleryModal.open) closeGalleryModal({ preserveFocus: true })
     if (libraryExpanded) setLibraryExpanded(false)
     view = renderPreviewView(mode, Boolean(sourceData), capabilities)
+    resetCanvasResult()
   }
   notice = ''
   revision++
