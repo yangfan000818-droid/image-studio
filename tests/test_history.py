@@ -54,8 +54,8 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.save(self.older)
         self.save(self.newer, group='候选', hidden=True)
         self.assertEqual([item['id'] for item in await self.get_history()], [self.older])
-        self.assertEqual([item['id'] for item in await self.get_history('?show_hidden=0')], [self.older])
-        self.assertEqual([item['id'] for item in await self.get_history('?show_hidden=1')],
+        self.assertEqual([item['id'] for item in await self.get_history('?show=0')], [self.older])
+        self.assertEqual([item['id'] for item in await self.get_history('?show=1')],
                          [self.newer, self.older])
         for endpoint in ('jobs', 'history'):
             record = await self.client.get(f'/api/{endpoint}/{self.newer}')
@@ -75,7 +75,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.get_history(), [])
         self.assertEqual(server.app.state.history_revision, 1)
         self.assertTrue(server.app.state.job['hidden'])
-        records = await self.get_history('?show_hidden=1')
+        records = await self.get_history('?show=1')
         self.assertEqual([item['group'] for item in records], ['候选', '候选'])
         self.assertEqual(records[1]['seed'], 42)
 

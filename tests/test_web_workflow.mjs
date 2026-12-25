@@ -40,8 +40,8 @@ test('group and hidden are optional generation settings', () => {
 })
 
 test('history only opts into hidden records with the explicit query', () => {
-  assert.equal(showsHiddenHistory('?show_hidden=1'), true)
-  for (const search of ['', '?show_hidden', '?show_hidden=0', '?show_hidden=true']) {
+  assert.equal(showsHiddenHistory('?show=1'), true)
+  for (const search of ['', '?show', '?show=0', '?show=true']) {
     assert.equal(showsHiddenHistory(search), false)
   }
 })

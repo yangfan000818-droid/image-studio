@@ -124,12 +124,12 @@ test("Pi uses the same original attachment in the two ordered jobs and returns P
 
 test("Pi history only lists hidden images when requested", async t => {
 	const hidden = { ...renderJob, group: "剪纸候选", hidden: true };
-	const calls = studio(t, { "/api/status": { job: null }, "/api/history": [], "/api/history?show_hidden=1": [hidden] });
+	const calls = studio(t, { "/api/status": { job: null }, "/api/history": [], "/api/history?show=1": [hidden] });
 	const status = tools.get("z_image_status");
 	assert.deepEqual((await status.execute("status-test", {})).details.history, []);
 	assert.deepEqual((await status.execute("status-test", { show_hidden: true })).details.history, [hidden]);
 	assert.deepEqual(calls.filter(call => call.endpoint.startsWith("/api/history")).map(call => call.endpoint),
-		["/api/history", "/api/history?show_hidden=1"]);
+		["/api/history", "/api/history?show=1"]);
 });
 
 test("an approved prompt skips vision and preserves explicit zero strength", async t => {

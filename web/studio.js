@@ -4,7 +4,7 @@ import {
   historyGroups, filterHistoryRecords, historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
   stepZoom, fitBox, sharedJobSummary
-} from './workflow.mjs?v=12'
+} from './workflow.mjs?v=13'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -652,13 +652,13 @@ function renderGalleryModal(record) {
     modalZoomRecordId = record.id
     resetModalZoom()
   }
-  const ids = [...historyRecords.keys()]
+  const ids = visibleHistoryRecords().map(record => record.id)
   const index = ids.indexOf(record.id)
   const src = '/images/' + record.id + '/image.png'
   if (modalImage.getAttribute('src') !== src) modalImage.src = src
   modalImage.alt = modelName(record) + ' 历史图片'
   text(el('#modal-caption'), modelName(record) + ' · ' + record.width + ' × ' + record.height)
-  text(el('#modal-index'), ids.length ? `${index + 1} / ${ids.length}` : '')
+  text(el('#modal-index'), index >= 0 ? `${index + 1} / ${ids.length}` : '')
   text(el('#modal-info'), formatRecordMeta(record))
   const promptEl = el('#modal-prompt')
   const promptText = typeof record.prompt === 'string' ? record.prompt.trim() : ''
@@ -703,13 +703,12 @@ function cleanupGalleryModal() {
 
 function stepGalleryModal(delta) {
   if (!galleryModal.open || !modalRecord) return
-  const ids = [...historyRecords.keys()]
-  const index = ids.indexOf(modalRecord.id)
-  const nextIndex = index + delta
-  if (index < 0 || nextIndex < 0 || nextIndex >= ids.length) return
-  const nextId = ids[nextIndex]
-  renderGalleryModal(historyRecords.get(nextId))
-  historyButtons.get(nextId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  const records = visibleHistoryRecords()
+  const index = records.findIndex(record => record.id === modalRecord.id)
+  const next = index < 0 ? undefined : records[index + delta]
+  if (!next) return
+  renderGalleryModal(next)
+  historyButtons.get(next.id)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
 async function api(path, body, timeout = 7000) {
@@ -888,6 +887,11 @@ function historyButton(record, fresh) {
 function visibleGalleryIds() {
   return [...gallery.querySelectorAll('button[data-id]')].map(button => button.dataset.id)
 }
+function visibleHistoryRecords() {
+  const records = [...historyRecords.values()]
+  const filter = historyGroups(records).length ? historyFilter : 'all'
+  return filterHistoryRecords(records, filter)
+}
 function renderGallery() {
   const records = [...historyRecords.values()]
   const groups = historyGroups(records)
@@ -916,7 +920,7 @@ function renderGallery() {
   const filter = groups.length ? historyFilter : 'all'
   libraryFilterRow.hidden = !groups.length
   libraryFilter.value = filter
-  const visible = filterHistoryRecords(records, filter)
+  const visible = visibleHistoryRecords()
   const fragment = document.createDocumentFragment()
   for (const record of visible) fragment.append(historyButtons.get(record.id))
   gallery.replaceChildren(fragment)
@@ -935,7 +939,7 @@ function renderGallery() {
 }
 
 async function refreshHistory(expected = revision, expectedHistory = historyEpoch) {
-  const data = await api(showHidden ? 'history?show_hidden=1' : 'history')
+  const data = await api(showHidden ? 'history?show=1' : 'history')
   if (expected !== revision || clearing || expectedHistory !== historyEpoch) return false
   if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
   const records = data.filter(item => isJobId(item?.id)).map(historyRecord)
@@ -985,7 +989,7 @@ async function refreshHistory(expected = revision, expectedHistory = historyEpoc
     paintPreview()
   }
   if (galleryModal.open && modalRecord) {
-    const updatedModal = historyRecords.get(modalRecord.id)
+    const updatedModal = historyRecords.get(modalRecord.id) || (canvasResult?.id === modalRecord.id ? canvasResult : undefined)
     if (updatedModal) renderGalleryModal(updatedModal)
     else closeGalleryModal()
   }
@@ -1808,8 +1812,7 @@ async function clearHistory(ids) {
 }
 el('#zoom').onclick = el('#result-picture').onclick = () => {
   if (!canvasResult || view !== 'result') return
-  lightbox.querySelector('img').src = el('#hero').src
-  lightbox.showModal()
+  openGalleryModal(canvasResult)
 }
 el('#close').onclick = () => lightbox.close()
 lightbox.onclick = event => { if (event.target === lightbox) lightbox.close() }

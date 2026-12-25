@@ -772,7 +772,7 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal) {
 			const [statusValue, historyValue] = await Promise.all([
 				request("/api/status", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
-				request(params.show_hidden ? "/api/history?show_hidden=1" : "/api/history", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
+				request(params.show_hidden ? "/api/history?show=1" : "/api/history", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
 			]);
 			if (!isObject(statusValue) || !("job" in statusValue)) throw new Error("Z-Image 服务返回了无效状态");
 			const status = { ...statusValue, job: statusValue.job === null ? null : asJob(statusValue.job) };

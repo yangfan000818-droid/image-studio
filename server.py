@@ -1731,11 +1731,11 @@ def history_record(folder):
 
 
 @app.get('/api/history')
-def history(show_hidden: str = ''):
+def history(show: str = ''):
     records = []
     for folder in sorted(OUTPUT.iterdir(), reverse=True):
         record = history_record(folder)
-        if record is not None and (show_hidden == '1' or record.get('hidden') is not True):
+        if record is not None and (show == '1' or record.get('hidden') is not True):
             records.append(record)
     return records
 

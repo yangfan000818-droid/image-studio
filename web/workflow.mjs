@@ -79,7 +79,7 @@ export function generationPayload(settings) {
   return payload
 }
 
-export const showsHiddenHistory = search => new URLSearchParams(search).get('show_hidden') === '1'
+export const showsHiddenHistory = search => new URLSearchParams(search).get('show') === '1'
 
 export function historyActionsDisabled({ online, busy, count }) {
   return !online || Boolean(busy) || !(Number.isInteger(count) && count > 0)
