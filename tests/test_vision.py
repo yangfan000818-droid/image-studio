@@ -148,6 +148,61 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item['id'] for item in server.history()], [job['id']])
         self.assertEqual(len(list(self.output.iterdir())), 1)
 
+    async def test_large_jpeg_is_downsampled_before_vision_and_preserves_orientation(self):
+        data = io.BytesIO()
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new('RGB', (3200, 5600), 'green').save(data, format='JPEG', exif=exif)
+        source = 'data:image/jpeg;base64,' + base64.b64encode(data.getvalue()).decode()
+
+        async def inspect(path, *_):
+            with Image.open(path) as normalized:
+                self.assertEqual(normalized.size, (2800, 1600))
+                self.assertEqual(normalized.format, 'PNG')
+                self.assertNotIn(274, normalized.getexif())
+            return {'answer': 'green reference'}
+
+        with mock.patch.object(server, 'run_vision', side_effect=inspect) as worker:
+            response = await self.client.post('/api/vision', json={'image_data': source, 'question': 'what?'})
+            self.assertEqual(response.status_code, 202)
+            await server.app.state.worker
+            result = (await self.client.get('/api/jobs/' + response.json()['id'])).json()
+        worker.assert_awaited_once()
+        self.assertEqual(result['state'], 'done', result)
+        self.assertEqual(result['vision']['answer'], 'green reference')
+        self.assertEqual(server.history(), [])
+
+        # The draft is not trusted: if it does not reduce the image, never decode it.
+        with mock.patch('PIL.JpegImagePlugin.JpegImageFile.draft', return_value=None), \
+                mock.patch.object(server.ImageOps, 'exif_transpose') as transpose:
+            with self.assertRaisesRegex(server.SourceImageError, '16,777,216'):
+                server.normalize_source_image(source)
+            transpose.assert_not_called()
+
+        with mock.patch.object(server, 'MAX_JPEG_PIXELS', server.MAX_SOURCE_PIXELS), \
+                mock.patch.object(server.Image, 'open') as open_image:
+            with self.assertRaisesRegex(server.SourceImageError, '16,777,216'):
+                server.normalize_source_image(source)
+            open_image.assert_not_called()
+
+    async def test_source_error_reports_the_cause_without_starting_a_model(self):
+        invalid = source_image().replace('image/png', 'image/jpeg')
+        with mock.patch.object(server, 'run_vision') as worker:
+            response = await self.client.post('/api/vision', json={'image_data': invalid, 'question': 'what?'})
+            self.assertEqual(response.status_code, 202)
+            await server.app.state.worker
+            vision = (await self.client.get('/api/jobs/' + response.json()['id'])).json()
+        render = await self.generate(image_data=invalid)
+        self.assertEqual(vision['state'], 'error')
+        self.assertEqual(render['state'], 'error')
+        self.assertIn('重新导出', vision['message'])
+        self.assertEqual(vision['message'], render['message'])
+        self.assertNotIn(invalid, str(vision))
+        worker.assert_not_called()
+        self.admit.assert_not_called()
+        self.render.assert_not_called()
+        self.assertEqual(server.history(), [])
+
     async def test_vision_accepts_history_and_keeps_answer_out_of_status_and_gallery(self):
         image = await self.generate()
         with mock.patch.object(server, 'run_vision', return_value={'answer': 'a cup'}) as review:

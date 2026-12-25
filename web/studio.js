@@ -1,7 +1,43 @@
+import {
+  MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
+  renderMode, renderBlock, generationPayload, outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes
+} from './workflow.mjs?v=4'
+
 const el = selector => document.querySelector(selector)
+const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
 const form = el('#controls')
+const fields = el('#draft-fields')
 const promptField = el('#prompt')
+const instructionField = el('#instruction')
+const sourceField = el('#source-image')
+const sourcePreview = el('#source-preview')
+const sizeField = el('#size')
+const stepsField = el('#steps')
+const seedField = el('#seed')
+const loraField = el('#lora')
+const loraScale = el('#lora-scale')
+const loraHint = el('#lora-hint')
+const reviewField = el('#review')
+const createButton = el('#create')
+const reverseButton = el('#reverse')
+const cancelButton = el('#cancel')
+const feedback = el('#feedback')
+const progress = el('#progress')
+const gallery = el('#gallery')
+const clearDialog = el('#confirm-clear')
+const lightbox = el('#lightbox')
+const canvas = el('#canvas')
+const referenceFrame = el('#reference-frame')
+const cropFrame = el('#crop-frame')
+const edgeFrame = el('#edge-frame')
+const viewButtons = [...el('#view-switch').querySelectorAll('[data-view]')]
 const ratios = [...document.querySelectorAll('[data-ratio]')]
+const modes = [...form.querySelectorAll('[name=mode]')]
+const nodes = [...document.querySelectorAll('[data-node]')].map((item, index) => ({
+  key: item.dataset.node, item, link: item.querySelector('a'), icon: item.querySelector('.node-icon'),
+  status: item.querySelector('.node-status'), title: item.querySelector('strong').textContent, number: '0' + (index + 1)
+}))
+const nodeIcons = { ready: '✓', done: '✓', skip: '–', error: '!', cancelled: '×', warning: '!' }
 const sizeLabels = { fast: '快速', standard: '标准', high: '高清', '1k': '1K', '2k': '2K' }
 const sizes = {
   '3:4': [['fast', 576, 768], ['standard', 768, 1024], ['high', 960, 1280], ['2k', 1536, 2048]],
@@ -12,61 +48,74 @@ const sizes = {
   '16:9': [['1k', 1024, 576], ['2k', 2048, 1152]],
   '9:16': [['1k', 576, 1024], ['2k', 1152, 2048]]
 }
-const sizeField = el('#size')
-const feedback = el('#feedback')
-const progress = el('#progress')
-const gallery = el('#gallery')
-const clearDialog = el('#confirm-clear')
-const loraField = el('#lora')
-const loraScale = el('#lora-scale')
-const loraHint = el('#lora-hint')
 const loraGroups = [
   ['国风与动漫', ['xianxia', 'ink-style', 'anime', 'impasto', 'lyara']],
   ['人像与影视', ['aw-portrait', 'ob-portrait', 'cg-portrait', 'dark-gothic', 'gothic-lines']],
   ['插画与创作', ['pixel-art', 'detail', 'character']]
 ]
-const canvas = el('#canvas')
-const canvasOverlay = el('#canvas-overlay')
-const canvasDial = el('#canvas-dial')
-const canvasProgress = el('#canvas-progress')
-const overlayPi = el('#overlay-pi')
-const overlayState = el('#overlay-state')
-const overlayStep = el('#overlay-step')
-const overlaySub = el('#overlay-sub')
-const overlayPrompt = el('#overlay-prompt')
-const piChip = el('#pi-chip')
-let clearing = false
-let historyRevision
-let knownHistory = new Set()
-let historyReady = false
-let selected
-let marked
-let seenJob
-let jobRevision = 0
-let submitting = false
-let busy = false
-let loaded = false
+
+let mode = 'text'
+let modeChosen = false
+const stepsByMode = { ordinary: String(DEFAULT_STEPS.text), canny: String(DEFAULT_STEPS.canny) }
 let sourceData
 let sourceLoading = false
 let sourceRevision = 0
-let serviceCapabilities
+let view = 'result'
+let outline
+let outlineTimer
+let outlineFlight
+let reversed = false
+let capabilities = {}
+let online = false
 let loras = []
 let loraSignature = ''
-const terminalStates = new Set(['done','error','cancelled'])
+let notice = ''
+let run
+let cancelling
+let revision = 0
+let observed = false
+let seenJob
+let pollTimer
+let polling = false
+let pollSoon = false
 
+let clearing = false
+let historyLoaded = false
+let historyRevision
+let selected
+let marked
+let wantedResult
+let currentThumb
+const historyButtons = new Map()
+const historyRecords = new Map()
+
+function formatElapsed(seconds) {
+  const total = Math.max(0, Math.floor(seconds))
+  return total < 60 ? total + ' 秒' : Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0')
+}
 function recordModel(record) {
   return record.model || 'z-image-turbo'
+}
+function modelName(record) {
+  return recordModel(record) === 'z-image-turbo' ? 'Z-Image-Turbo' : 'Anima Turbo'
 }
 function historyRecord(record) {
   return {
     ...record,
-    steps: Number.isFinite(record.steps) && record.steps >= 1 ? record.steps : 9,
-    seed: Number.isFinite(record.seed) ? record.seed : '—',
+    steps: Number.isFinite(record.steps) && record.steps >= 1 ? record.steps : DEFAULT_STEPS[renderMode(record) || 'text'],
     seconds: Number.isFinite(record.seconds) ? record.seconds : 0
   }
 }
-function modelName(record) {
-  return recordModel(record) === 'z-image-turbo' ? 'Z-Image-Turbo' : 'Anima Turbo'
+function syncRange(input) {
+  const min = Number(input.min), max = Number(input.max), value = Number(input.value)
+  const percent = max > min ? (value - min) / (max - min) * 100 : 0
+  input.style.setProperty('--fill', Math.min(100, Math.max(0, percent)) + '%')
+}
+function rangeValue(id, valueId, value) {
+  const input = el(id)
+  if (value !== undefined) input.value = String(value)
+  text(el(valueId), Number(input.value).toFixed(2))
+  syncRange(input)
 }
 function formatScale(value) {
   const number = Number(value)
@@ -79,85 +128,27 @@ function setLoraScale(scale) {
   loraScale.value = String(scale)
   syncRange(loraScale)
 }
-function syncRange(input) {
-  const min = Number(input.min), max = Number(input.max), value = Number(input.value)
-  const percent = max > min ? (value - min) / (max - min) * 100 : 0
-  input.style.setProperty('--fill', Math.min(100, Math.max(0, percent)) + '%')
-}
-function jobOrigin(job) {
-  return job?.client_id ? 'pi' : 'studio'
-}
-function formatElapsed(seconds) {
-  const total = Math.max(0, Math.floor(seconds))
-  return total < 60 ? total + ' 秒' : Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0')
-}
-const stateLabels = {
-  queued: '排队中', unloading_model: '卸载已加载模型', waiting: '等待模型内存', waiting_model: '等待模型内存',
-  preparing: '准备参考图', loading: '加载模型', generating: '生成中', saving: '保存图片',
-  reviewing: '视觉分析中', stopping: '正在取消'
-}
-function updateCanvasJob(job, active, origin) {
-  const state = job?.state
-  const pi = origin === 'pi'
-  canvas.classList.toggle('is-generating', active)
-  canvas.classList.toggle('is-pi', active && pi)
-  canvasOverlay.hidden = canvasProgress.hidden = !active
-  piChip.hidden = !(active && pi)
-  if (!active) return
-  const step = job.progress_step ?? job.step
-  const steps = job.progress_steps ?? job.steps
-  const usable = state === 'generating' && Number.isFinite(step) && Number.isFinite(steps) && steps > 0
-  const ratio = usable ? Math.min(1, Math.max(0, step / steps)) : 0
-  overlayPi.hidden = !pi
-  overlayState.textContent = stateLabels[state] || '准备中'
-  overlayStep.hidden = !usable
-  overlayStep.textContent = usable ? step + ' / ' + steps : ''
-  canvasDial.classList.toggle('is-indeterminate', !usable)
-  if (usable) canvasDial.style.setProperty('--p', String(ratio * 100))
-  else canvasDial.style.removeProperty('--p')
-  canvasProgress.classList.toggle('is-indeterminate', !usable)
-  if (usable) canvasProgress.style.setProperty('--p', String(ratio))
-  else canvasProgress.style.removeProperty('--p')
-  const meta = []
-  if (job.attempt === 2) meta.push('补画 1/1')
-  if (job.mode === 'vision') meta.push('独立看图')
-  if (job.mode === 'image-to-image') meta.push('图生图')
-  if (job.lora) {
-    const item = loras.find(lora => lora.id === job.lora)
-    meta.push('风格 ' + (item ? item.name : job.lora))
-  }
-  const elapsed = Number.isFinite(job.created) ? Date.now() / 1000 - job.created : 0
-  meta.push('已用 ' + formatElapsed(elapsed))
-  overlaySub.textContent = meta.join(' · ')
-  overlayPrompt.hidden = !pi || !job.prompt
-  overlayPrompt.textContent = pi && job.prompt ? '“' + job.prompt + '”' : ''
-}
 function loraDescription(record) {
   if (!record.lora) return ''
   const item = loras.find(lora => lora.id === record.lora)
-  const name = item ? item.name : record.lora
   const scale = Number.isFinite(record.lora_scale) ? ' ' + formatScale(record.lora_scale) : ''
-  return '风格 ' + name + scale + (item && item.available ? '' : '（权重缺失）')
+  return '风格 ' + (item?.name || record.lora) + scale + (item?.available ? '' : '（权重缺失）')
 }
 function currentLora() {
   return loras.find(item => item.id === loraField.value)
 }
-function loraBlocked() {
-  return Boolean(loraField.value) && !currentLora()?.available
-}
 function updateLoraUI() {
   const id = loraField.value
   const item = currentLora()
-  el('.lora-strength').hidden = !id
-  el('#lora-scale-value').textContent = formatScale(loraScale.value)
+  el('#lora-options').hidden = mode === 'canny'
+  el('#canny-lora-note').hidden = mode !== 'canny'
+  el('#lora-strength').hidden = !id
   loraHint.hidden = !id
-  if (!id) loraHint.textContent = ''
-  else if (!item?.available) loraHint.textContent = '「' + (item?.name || id) + '」权重缺失，请安装权重或改选其他风格。'
-  else {
-    const hint = item.hint || '已选择该画面风格。'
-    loraHint.textContent = item.trigger ? hint + ' 生成时会自动补上触发词。' : hint
-  }
-  updateControls()
+  text(el('#lora-scale-value'), formatScale(loraScale.value))
+  let hint = ''
+  if (id && !item?.available) hint = '「' + (item?.name || id) + '」权重缺失，请安装权重或改选其他风格。'
+  else if (id) hint = (item.hint || '已选择该画面风格。') + (item.trigger ? ' 生成时自动补上触发词。' : '')
+  text(loraHint, hint)
 }
 function syncLoras(value) {
   const items = Array.isArray(value) ? value.filter(item =>
@@ -166,8 +157,7 @@ function syncLoras(value) {
   ).map(item => ({
     id: item.id, name: item.name, scale: item.scale,
     trigger: typeof item.trigger === 'string' ? item.trigger : '',
-    hint: typeof item.hint === 'string' ? item.hint : '',
-    available: item.available
+    hint: typeof item.hint === 'string' ? item.hint : '', available: item.available
   })) : []
   const signature = JSON.stringify(items)
   if (signature === loraSignature) return
@@ -175,11 +165,7 @@ function syncLoras(value) {
   loraSignature = signature
   loras = items
   const options = [new Option('原始模型（不使用 LoRA）', '')]
-  const remaining = new Map()
-  for (const item of items) {
-    const label = item.name + (item.available ? '' : '（权重缺失）')
-    remaining.set(item.id, new Option(label, item.id))
-  }
+  const remaining = new Map(loras.map(item => [item.id, new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id)]))
   for (const [label, ids] of loraGroups) {
     const group = document.createElement('optgroup')
     group.label = label
@@ -190,14 +176,10 @@ function syncLoras(value) {
     }
     if (group.childElementCount) options.push(group)
   }
-  // Keep newly installed styles selectable before they have a display group.
   options.push(...remaining.values())
-  if (selectedLora && !items.some(item => item.id === selectedLora)) {
-    options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
-  }
+  if (selectedLora && !loras.some(item => item.id === selectedLora)) options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
   loraField.replaceChildren(...options)
-  loraField.value = [...loraField.options].some(option => option.value === selectedLora) ? selectedLora : ''
-  updateLoraUI()
+  loraField.value = selectedLora
   if (selected) show(selected)
 }
 function chooseRatio(ratio, value) {
@@ -212,418 +194,813 @@ function chooseRatio(ratio, value) {
     option.dataset.tier = key
     return option
   })
-  const selectedOption = options.find(option => option.value === value)
+  const choice = options.find(option => option.value === value)
     ?? (keepTier ? options.find(option => option.dataset.tier === tier) : undefined)
     ?? options.find(option => option.dataset.tier === 'standard')
     ?? options.find(option => option.dataset.tier === '1k')
     ?? options[0]
   for (const button of ratios) button.setAttribute('aria-pressed', String(button.dataset.ratio === ratio))
   sizeField.replaceChildren(...options)
-  sizeField.value = selectedOption.value
+  sizeField.value = choice.value
   updateSize()
 }
 function updateSize() {
-  el('#pixels').textContent = sizeField.value.replace('x', ' × ')
+  text(el('#pixels'), sizeField.value.replace('x', ' × '))
+}
+function setMode(next) {
+  const bucket = value => value === 'canny' ? 'canny' : 'ordinary'
+  if (mode !== next) {
+    stepsByMode[bucket(mode)] = stepsField.value
+    stepsField.value = stepsByMode[bucket(next)]
+  }
+  mode = next
+  for (const input of modes) input.checked = input.value === mode
 }
 function clearSourceInput() {
   sourceRevision++
   sourceData = undefined
   sourceLoading = false
-  el('#source-image').value = ''
-  el('#source-name').textContent = ''
-  updateSourceControls()
+  reversed = false
+  sourceField.value = ''
+  setSourcePreview()
+  text(el('#source-name'), 'PNG、JPEG、WebP · 最大 12 MiB')
 }
-function updateSourceControls() {
-  el('#clear-source').hidden = el('.strength').hidden = el('#image-strength').hidden = !sourceData
+function setSourcePreview() {
+  sourcePreview.hidden = !sourceData
+  for (const image of [sourcePreview, referenceFrame]) {
+    if (sourceData) image.src = sourceData
+    else image.removeAttribute('src')
+  }
 }
 function restore(record) {
   clearSourceInput()
-  promptField.value = record.prompt
+  modeChosen = true
+  const restoredMode = renderMode(record) || 'text'
+  setMode(restoredMode)
+  promptField.value = record.prompt || ''
+  instructionField.value = ''
+  reviewField.checked = Boolean(record.review_prompt)
   const value = record.width + 'x' + record.height
   const ratio = Object.keys(sizes).find(key => sizes[key].some(([, w, h]) => w === record.width && h === record.height))
-  if (ratio) {
-    chooseRatio(ratio, value)
-  } else {
+  if (ratio) chooseRatio(ratio, value)
+  else {
     chooseRatio('3:4', '768x1024')
     sizeField.add(new Option('自定义　' + value, value, true, true))
     ratios.forEach(button => button.setAttribute('aria-pressed', 'false'))
     updateSize()
   }
-  el('#steps').value = record.steps
-  el('#seed').value = Number.isFinite(record.seed) ? record.seed : ''
-  const strength = Number.isFinite(record.image_strength) ? record.image_strength : 0.75
-  el('#image-strength').value = String(strength)
-  el('#strength-value').textContent = String(strength)
-  syncRange(el('#image-strength'))
+  stepsField.value = record.steps
+  seedField.value = Number.isFinite(record.seed) ? record.seed : ''
+  rangeValue('#image-strength', '#strength-value', Number.isFinite(record.image_strength) ? record.image_strength : 0.75)
+  rangeValue('#control-strength', '#control-value', Number.isFinite(record.control_strength) ? record.control_strength : 0.85)
   const messages = []
-  if (record.mode === 'image-to-image') messages.push('历史源图已清理，请重新选择参考图。')
-  const item = loras.find(lora => lora.id === record.lora)
-  if (item) {
-    loraField.value = item.id
-    setLoraScale(Number.isFinite(record.lora_scale) ? record.lora_scale : item.scale)
-  } else {
-    loraField.value = ''
-    if (record.lora) messages.push('原风格已移除，已改用原始模型。')
+  if (restoredMode !== 'text') messages.push('历史源图已清理，请重新选择参考图。')
+  // A Canny record has no LoRA; keep the inactive ordinary-mode choice.
+  if (restoredMode !== 'canny') {
+    const item = loras.find(lora => lora.id === record.lora)
+    loraField.value = item?.id || ''
+    if (item) setLoraScale(Number.isFinite(record.lora_scale) ? record.lora_scale : item.scale)
+    else if (record.lora) messages.push('原风格已移除，已改用原始模型。')
   }
-  feedback.textContent = messages.join(' ')
-  updateLoraUI()
+  editDraft(messages.join(' ') || '已复用生成参数。')
+  promptField.focus()
 }
-function show(record) {
+
+function show(record, openReport = false) {
+  const same = selected?.id === record?.id
   selected = record
   const report = el('#vision-report')
   const vision = record?.vision
-  const labels = {pass:'符合', fail:'不符合', uncertain:'无法确定', unavailable:'未完成'}
+  const hero = el('#hero')
+  const download = el('#download')
   report.hidden = !vision
-  report.open = false
+  if (!same || !vision || openReport) report.open = Boolean(vision && openReport)
   if (vision) {
-    report.dataset.verdict = vision.verdict
-    report.querySelector('summary').textContent = '视觉复核 · ' + (labels[vision.verdict] || '待确认')
-    report.querySelector('div').textContent = [vision.evidence, vision.fix && '修正建议：' + vision.fix].filter(Boolean).join('\n')
+    report.dataset.verdict = vision.verdict || ''
+    text(report.querySelector('summary'), '视觉复核 · ' + (VERDICTS[vision.verdict] || '待确认'))
+    text(report.querySelector('div'), [vision.evidence, vision.fix && '修正建议：' + vision.fix].filter(Boolean).join('\n'))
   }
   if (!record) {
-    el('#lightbox').close()
-    el('#lightbox img').removeAttribute('src')
-    el('#hero').removeAttribute('src')
-    el('#hero').classList.remove('reveal')
-    el('#hero').alt = '生成图片预览'
-    el('#download').removeAttribute('href')
-    el('#caption').textContent = el('#info').textContent = ''
-    el('#empty').hidden = false
-    el('.picture').hidden = el('.tools').hidden = el('#reuse').hidden = true
-    return
-  }
-  const src = '/images/' + record.id + '/image.png'
-  const hero = el('#hero')
-  const changed = hero.getAttribute('src') !== src
-  hero.src = src
-  hero.alt = modelName(record) + ' 生成的图片'
-  el('#empty').hidden = true
-  el('.picture').hidden = el('.tools').hidden = false
-  el('#reuse').hidden = recordModel(record) !== 'z-image-turbo'
-  el('#download').href = src
-  el('#download').download = recordModel(record) + '-' + record.id + '.png'
-  el('#caption').textContent = modelName(record) + ' · ' + record.width + ' × ' + record.height
-  el('#info').textContent = [record.steps + ' 步', '种子 ' + record.seed, record.seconds.toFixed(1) + ' 秒', loraDescription(record), record.client_id ? 'Pi 调用' : ''].filter(Boolean).join(' · ')
-  if (changed) {
+    lightbox.close()
+    lightbox.querySelector('img').removeAttribute('src')
+    hero.removeAttribute('src')
     hero.classList.remove('reveal')
-    void hero.offsetWidth
-    hero.classList.add('reveal')
+    download.removeAttribute('href')
+  } else {
+    const src = '/images/' + record.id + '/image.png'
+    if (hero.getAttribute('src') !== src) {
+      hero.classList.remove('reveal')
+      hero.src = src
+      if (lightbox.open) lightbox.querySelector('img').src = src
+    }
+    hero.alt = modelName(record) + ' 生成的图片'
+    el('#reuse').hidden = recordModel(record) !== 'z-image-turbo'
+    download.href = src
+    download.download = recordModel(record) + '-' + record.id + '.png'
+    text(el('#caption'), modelName(record) + ' · ' + record.width + ' × ' + record.height)
+    const renderKind = renderMode(record)
+    const strength = renderKind === 'canny' ? '轮廓 ' + (record.control_strength ?? 0.85) :
+      renderKind === 'edit' ? '保留度 ' + (record.image_strength ?? 0.75) : ''
+    text(el('#info'), [renderKind && MODE_LABELS[renderKind], strength, record.steps + ' 步',
+      '种子 ' + (Number.isFinite(record.seed) ? record.seed : '—'), record.seconds.toFixed(1) + ' 秒',
+      loraDescription(record), isPiJob(record) ? 'Pi 调用' : ''].filter(Boolean).join(' · '))
   }
-  for (const button of gallery.children) button.setAttribute('aria-current', String(button.dataset.id === record.id))
+  const nextThumb = historyButtons.get(record?.id)
+  if (nextThumb !== currentThumb) {
+    currentThumb?.removeAttribute('aria-current')
+    nextThumb?.setAttribute('aria-current', 'true')
+    currentThumb = nextThumb
+  }
+  if (openReport) view = 'result'
+  paintPreview()
 }
-async function api(path, body) {
-  const options = body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {}
-  options.redirect = 'error'
+
+async function api(path, body, timeout = 7000) {
+  const options = { redirect: 'error', signal: AbortSignal.timeout(timeout) }
+  if (body !== undefined) Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   const response = await fetch('/api/' + path, options)
-  const result = await response.json()
-  if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '请检查提示词和参数。')
+  const result = await response.json().catch(() => undefined)
+  if (!response.ok) {
+    const error = new Error(typeof result?.detail === 'string' ? result.detail :
+      response.status === 422 ? '参数未通过校验，请检查图片和生成设置。' : `Studio 请求失败（${response.status}）。`)
+    error.status = response.status
+    throw error
+  }
+  if (result === undefined) throw new Error('Studio 返回了无法读取的响应。')
   return result
 }
-async function refreshHistory(newest, revision = jobRevision) {
-  const records = await api('history')
-  if (revision !== jobRevision) return
-  if (marked) {
-    const remaining = records.filter(record => marked.has(record.id))
-    if (remaining.length !== marked.size) clearDialog.close()
-    marked = records.length ? new Set(remaining.map(record => record.id)) : undefined
-  }
-  gallery.replaceChildren()
-  for (const record of records) {
-    Object.assign(record, historyRecord(record))
-    const fresh = historyReady && !knownHistory.has(record.id)
-    knownHistory.add(record.id)
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.dataset.id = record.id
-    if (fresh) button.classList.add('is-new')
-    const created = new Date(record.created * 1000)
-    button.title = modelName(record) + ' · ' + created.toLocaleString()
-    if (recordModel(record) === 'z-image-turbo') button.title += ' · ' + record.prompt
-    const lora = loraDescription(record)
-    if (lora) button.title += ' · ' + lora
-    if (record.client_id) button.title += ' · Pi 调用'
-    const image = new Image()
-    image.alt = ''
-    image.loading = 'lazy'
-    image.src = '/images/' + record.id + '/thumb.jpg'
-    button.append(image, created.toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit'}))
-    if (record.client_id) {
-      const tag = document.createElement('span')
-      tag.className = 'pi-tag'
-      tag.textContent = 'Pi'
-      button.append(tag)
-    }
-    button.setAttribute('aria-label', modelName(record) + ' · ' + created.toLocaleString())
-    button.onclick = () => {
-      show(record)
-      if (!marked) return
-      if (marked.has(record.id)) marked.delete(record.id)
-      else marked.add(record.id)
-      updateSelection()
-    }
-    gallery.append(button)
-  }
-  const record = records.find(item => item.id === newest) || records.find(item => !item.realism) || records[0]
-  show(record)
-  loaded = true
-  historyReady = true
-  updateControls()
+function errorText(error) {
+  return error?.name === 'TimeoutError' ? '本机服务响应超时，请稍后重试。' : error?.message || '本机服务暂不可用。'
 }
-function updateControls() {
-  const blocked = busy || submitting || clearing || sourceLoading
-  el('#create').disabled = blocked || loraBlocked()
-  el('#reuse').disabled = blocked
-  promptField.readOnly = el('#clear').disabled = busy
-  updateSelection()
+
+function paintPreview() {
+  const hasSource = Boolean(sourceData)
+  const canny = hasSource && mode === 'canny'
+  const supported = capabilities.canny_preview === true
+  if (!hasSource) view = 'result'
+  else if ((!canny || !supported) && (view === 'edges' || view === 'overlay')) view = 'original'
+  const result = view === 'result'
+  const frame = view === 'overlay' && !outline?.ready ? 'original' : view
+  const pending = canny && online && outline && !outline.ready && !outline.error
+  const rendering = isActive(run?.job) && run.kind === 'render'
+  const size = sizeField.value.replace('x', ' × ')
+  el('#view-switch').hidden = !hasSource
+  for (const button of viewButtons) {
+    const name = button.dataset.view
+    button.hidden = (!canny || !supported) && (name === 'edges' || name === 'overlay')
+    const pressed = String(name === view)
+    if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed)
+  }
+  el('#inspect-source').hidden = !hasSource
+  text(el('#inspect-source'), canny && supported ? '查看轮廓预览' : '查看参考图')
+  el('#inspect-size').hidden = !canny || !supported
+  if (canvas.dataset.view !== frame) canvas.dataset.view = frame
+  canvas.toggleAttribute('data-outline-ready', Boolean(outline?.ready))
+  canvas.classList.toggle('is-scanning', Boolean(pending && view !== 'original' && !result))
+  canvas.classList.toggle('is-rendering', result && rendering)
+  el('#result-picture').hidden = el('#image-tools').hidden = el('#metadata').hidden = !result || !selected
+  el('#empty').hidden = result ? Boolean(selected) : frame !== 'edges' || Boolean(outline?.ready)
+  text(el('#empty-title'), !result ? (pending ? '正在提取轮廓' : '暂无轮廓图') : rendering ? '正在准备成图' : '这里会显示成图')
+  text(el('#empty-detail'), !result ? '也可以切回原图查看参考。' : rendering ? '可在上方查看当前步骤。' : '生成新图，或从图库选择一张。')
+
+  let note = '未裁切的原始参考图。'
+  if (canny) {
+    if (!supported) note = '本机服务暂不支持轮廓预览；可查看原图。'
+    else if (outline?.error) note = outline.error
+    else if (view === 'original') note = `未裁切的原始参考图。轮廓与叠加按 ${size} 居中裁切。`
+    else if (outline?.ready) {
+      const kind = view === 'edges' ? '实际用于 Canny 的边缘图' : '居中裁切的参考图与青色边缘线'
+      const strength = el('#control-strength').valueAsNumber === 0 ? '强度为 0，生成时不施加轮廓控制。' : '控制强度不改变边缘图。'
+      note = `${size} · ${kind}。${strength}`
+    } else note = online ? `正在为 ${size} 提取轮廓…` : '等待本机服务重新连接。'
+  }
+  el('#preview-note').hidden = result
+  text(el('#preview-status'), result ? '' : note)
+  el('#retry-preview').hidden = !outline?.error || !online
 }
-function updateSelection() {
+
+function syncPreview() {
+  const target = outlineTarget({ mode, source: sourceData, sourceRevision, size: sizeField.value, capabilities })
+  if (target?.key !== outline?.key) {
+    clearTimeout(outlineTimer)
+    outlineTimer = undefined
+    outline = target && { key: target.key }
+    cropFrame.removeAttribute('src')
+    edgeFrame.removeAttribute('src')
+    canvas.style.removeProperty('--outline')
+  }
+  paintPreview()
+  if (!outline || outline.ready || outline.error || !online || outlineFlight || outlineTimer !== undefined) return
+  const current = outline
+  outlineTimer = setTimeout(() => {
+    outlineTimer = undefined
+    if (outline === current && online) void loadOutline(current, target.body)
+  }, 140)
+}
+
+async function loadOutline(current, body) {
+  // Serialize requests: a browser abort does not necessarily stop work at the server.
+  outlineFlight = current
+  try {
+    const { crop, edges } = await api('canny-preview', body, 15000)
+    if (current !== outline) return
+    if (!/^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/.test(crop) ||
+        !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(edges)) throw new Error('本机服务未返回可用的轮廓图。')
+    cropFrame.src = crop
+    edgeFrame.src = edges
+    await Promise.all([cropFrame.decode(), edgeFrame.decode()])
+    if (current !== outline) return
+    if ([cropFrame, edgeFrame].some(img => img.naturalWidth !== body.width || img.naturalHeight !== body.height)) {
+      throw new Error('轮廓预览尺寸不正确，请重试。')
+    }
+    canvas.style.setProperty('--outline', `url("${edges}")`)
+    current.ready = true
+  } catch (error) {
+    if (current === outline) current.error = '无法预览轮廓：' + errorText(error)
+  } finally {
+    outlineFlight = undefined
+    syncPreview()
+  }
+}
+
+function updateSelection(updateTiles = false) {
   const count = marked?.size || 0
-  document.body.classList.toggle('selecting', Boolean(marked))
-  el('#select-history').disabled = clearing || !gallery.childElementCount
-  el('#select-history').textContent = marked ? '取消' : '选择'
+  const size = historyButtons.size
+  const selection = el('#select-history')
+  selection.disabled = clearing || !size
+  selection.setAttribute('aria-pressed', String(Boolean(marked)))
+  text(selection, marked ? '退出选择' : '选择图片')
   el('#history-actions').hidden = !marked
   el('#select-all').disabled = clearing
-  el('#select-all').textContent = count === gallery.childElementCount ? '取消全选' : '全选'
-  el('#clear-history').disabled = busy || submitting || clearing || !count
-  el('#clear-history').textContent = '删除 (' + count + ')'
-  for (const button of gallery.children) {
-    button.disabled = clearing
-    if (marked) button.setAttribute('aria-pressed', String(marked.has(button.dataset.id)))
-    else button.removeAttribute('aria-pressed')
+  text(el('#select-all'), size && count === size ? '取消全选' : '全选')
+  el('#clear-history').disabled = !online || isActive(run?.job) || clearing || !count
+  text(el('#clear-history'), '删除 (' + count + ')')
+  if (!updateTiles) return
+  for (const [id, button] of historyButtons) {
+    if (button.disabled !== clearing) button.disabled = clearing
+    if (marked) {
+      const pressed = String(marked.has(id))
+      if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed)
+    } else if (button.hasAttribute('aria-pressed')) button.removeAttribute('aria-pressed')
   }
 }
-function displayJob(job) {
-  const state = job?.state
-  const origin = jobOrigin(job)
-  busy = Boolean(job) && !terminalStates.has(state)
-  updateControls()
-  el('#create').hidden = busy
-  el('#cancel').hidden = !busy
-  el('#cancel').disabled = state === 'stopping'
-  el('#cancel').textContent = job?.mode === 'vision' ? '取消看图' : '取消生成'
-  progress.hidden = !busy
-  updateCanvasJob(job, busy, origin)
-  if (!job) return
-  const step = job.progress_step ?? job.step
-  const steps = job.progress_steps ?? job.steps
-  progress.max = steps || 1
-  if (state === 'generating' && Number.isFinite(step)) progress.value = step
-  else progress.removeAttribute('value')
-  const message = {
-    queued:job.mode === 'vision' ? '准备看图…' : '准备生成…', unloading_model:'正在卸载已加载模型…', waiting:'等待模型释放内存…', waiting_model:'等待 oMLX 释放模型内存…',
-    preparing:'正在准备参考图…', loading:'正在加载本地模型…', generating:'生成中 · ' + step + ' / ' + steps + ' 步',
-    reviewing:'正在用 Qwen3-VL 看图…', saving:'正在保存图片…', stopping:'正在取消…', cancelled: origin === 'pi' ? 'Pi 任务已取消。' : '已取消任务', error:job.message
-  }[state] || ''
-  feedback.textContent = origin === 'pi' && state !== 'cancelled' && message ? 'Pi 调用 · ' + message : message
-  if (state === 'done') feedback.textContent = origin === 'pi' ? 'Pi 调用完成。' : job.mode === 'image-to-image' ? '图生图已完成。' : '图片已生成。'
-  if (state === 'done' && job.mode === 'vision') feedback.textContent = '视觉分析完成。'
-}
-async function poll() {
-  const revision = jobRevision
-  try {
-    if (submitting) return
-    const status = await api('status')
-    if (revision !== jobRevision) return
-    const job = status.job
-    serviceCapabilities = status.capabilities || {}
-    el('.vision-option').hidden = !serviceCapabilities.vision
-    syncLoras(status.loras)
-    el('.system').classList.add('online')
-    el('#connection').textContent = '本机已连接'
-    el('.chip').textContent = 'MLX · ' + status.precision
-    const changed = job?.id !== seenJob
-    const generated = job?.state === 'done' && job.mode !== 'vision' && (busy || changed)
-    if (!loaded || historyRevision !== status.history_revision || generated) {
-      await refreshHistory(generated ? job.result_id || job.id : selected?.id, revision)
-      if (revision !== jobRevision) return
-      historyRevision = status.history_revision
-    }
-    if (busy || changed || (job && !terminalStates.has(job.state))) displayJob(job)
-    seenJob = job?.id
-  } catch {
-    if (revision !== jobRevision) return
-    el('.system').classList.remove('online')
-    el('#connection').textContent = '重新连接中…'
-  } finally {
-    setTimeout(poll, busy ? 950 : 3500)
+function historyButton(record, fresh) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.dataset.id = record.id
+  if (fresh) button.className = 'is-new'
+  const image = new Image()
+  image.alt = ''
+  image.loading = 'lazy'
+  image.decoding = 'async'
+  image.src = '/images/' + record.id + '/thumb.jpg'
+  const time = document.createElement('span')
+  time.className = 'thumb-time'
+  const created = new Date(record.created * 1000)
+  time.textContent = created.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+  const fromPi = isPiJob(record)
+  const modeName = MODE_LABELS[renderMode(record)]
+  const label = [modelName(record), modeName, created.toLocaleString(), fromPi && 'Pi 调用'].filter(Boolean).join(' · ')
+  button.title = [label, recordModel(record) === 'z-image-turbo' && record.prompt, loraDescription(record)].filter(Boolean).join(' · ')
+  button.setAttribute('aria-label', label)
+  button.append(image, time)
+  if (fromPi || renderMode(record) === 'canny') {
+    const tag = document.createElement('span')
+    tag.className = 'thumb-tag'
+    tag.textContent = fromPi ? 'Pi' : 'Canny'
+    button.append(tag)
   }
-}
-function hasPrompt() {
-  if (promptField.value.trim()) return true
-  feedback.textContent = '请先输入画面描述。'
-  promptField.focus()
-  return false
-}
-form.onsubmit = async event => {
-  event.preventDefault()
-  if (busy || submitting || clearing || sourceLoading || !hasPrompt()) return
-  const loraId = loraField.value
-  let loraPayload
-  if (loraId) {
-    const item = currentLora()
-    if (!item || !item.available) {
-      feedback.textContent = '所选风格权重缺失，请安装权重或改选其他风格。'
+  button.onclick = event => {
+    if (marked) {
+      if (marked.has(record.id)) marked.delete(record.id)
+      else marked.add(record.id)
+      updateSelection(true)
       return
     }
-    const scale = Number(loraScale.value)
-    if (!Number.isFinite(scale) || scale <= 0 || scale > 1.5) {
-      feedback.textContent = '画面风格强度需大于 0 且不超过 1.5。'
-      return
-    }
-    loraPayload = {lora: loraId, lora_scale: scale}
+    show(historyRecords.get(record.id))
+    revealPreview(event, 'result')
   }
-  const [width,height] = sizeField.value.split('x').map(Number)
-  submitting = true
-  jobRevision++
+  return button
+}
+async function refreshHistory(expected = revision) {
+  const data = await api('history')
+  if (expected !== revision) return false
+  if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
+  const records = data.filter(item => isJobId(item?.id)).map(historyRecord)
+  const present = new Set(records.map(item => item.id))
+  if (marked && [...marked].some(id => !present.has(id))) {
+    clearDialog.close()
+    marked = new Set([...marked].filter(id => present.has(id)))
+  }
+  if (!present.size) marked = undefined
+  const focused = gallery.contains(document.activeElement) ? document.activeElement : undefined
+  for (const [id, button] of historyButtons) {
+    if (!present.has(id)) {
+      button.remove()
+      historyButtons.delete(id)
+      historyRecords.delete(id)
+    }
+  }
+  records.forEach((record, index) => {
+    historyRecords.set(record.id, record)
+    let button = historyButtons.get(record.id)
+    if (!button) {
+      button = historyButton(record, historyLoaded)
+      historyButtons.set(record.id, button)
+    }
+    if (gallery.children[index] !== button) gallery.insertBefore(button, gallery.children[index] || null)
+  })
+  const result = wantedResult && historyRecords.get(wantedResult)
+  const record = result || historyRecords.get(selected?.id) || records.find(item => !item.realism) || records[0]
+  show(record, Boolean(result))
+  // Terminal render IDs are only published after the history folder is ready.
+  // If another client has already removed it, don't keep forcing refreshes.
+  wantedResult = undefined
+  historyLoaded = true
+  text(el('#history-size'), records.length + ' 张')
+  el('#history-empty').hidden = Boolean(records.length)
+  text(el('#history-empty'), '还没有生成记录。')
+  updateSelection(true)
+  if (focused?.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true })
+  return true
+}
+
+function blockReason() {
+  if (!online) return observed ? '等待本机服务重新连接。' : '正在连接本机服务。'
+  if (isActive(run?.job)) return '当前任务结束后可继续编辑。'
+  if (clearing) return '正在更新图库。'
+  if (sourceLoading) return '正在读取参考图。'
+  const reason = renderBlock(mode, sourceData, capabilities)
+  if (reason) return reason
+  if (mode !== 'canny' && loraField.value && !currentLora()?.available) return '所选 LoRA 权重缺失。'
+  if (reviewField.checked && !capabilities.vision) return '视觉模型不可用；请取消勾选复核或检查本地模型。'
+  return ''
+}
+function updateControls() {
+  updateLoraUI()
+  const active = isActive(run?.job)
+  const blocked = active || clearing
+  if (fields.disabled !== blocked) fields.disabled = blocked
+  createButton.hidden = active
+  createButton.disabled = Boolean(blockReason())
+  el('#reuse').disabled = blocked || sourceLoading
+  el('#clear-source').hidden = !sourceData && !sourceLoading
+  el('#image-settings').hidden = mode !== 'edit'
+  el('#canny-settings').hidden = mode !== 'canny'
+  el('#reverse-box').hidden = !sourceData
+  reverseButton.disabled = !online || blocked || sourceLoading || !sourceData || !capabilities.vision
+  text(el('#reverse-hint'), capabilities.vision ? '反推成功后替换下方草稿，可编辑；不会自动生图。' : '本地 Qwen3-VL 不可用，可直接手写提示词。')
+  reviewField.disabled = !capabilities.vision && !reviewField.checked
+  text(el('#review-hint'), capabilities.vision ? '按最终画面描述检查成图，不会自动补画。' : '本地 Qwen3-VL 不可用；仍可不复核直接生图。')
+  const modeHelp = {
+    text: sourceData ? '只使用提示词；参考图可用于反推，不会送去生图。' : '只使用提示词，不需要参考图。',
+    edit: '以原图像素为起点，适合保留原貌或细节。',
+    canny: '从参考图提取边缘，按目标画幅居中裁切；不锁定原色。'
+  }
+  text(el('#mode-hint'), (online && ((mode === 'canny' && !capabilities.controlnet_canny) ||
+    (mode === 'edit' && !capabilities.image_to_image))) ? renderBlock(mode, sourceData, capabilities) : modeHelp[mode])
+  const label = { text: '生成图片', edit: '生成改绘', canny: '用 Canny 生成' }
+  text(createButton, label[mode])
+  updateSelection()
+}
+function updateWorkflow() {
+  const job = run?.job
+  const active = isActive(job)
+  const cells = workflowNodes({ mode, hasSource: Boolean(sourceData), sourceLoading, hasPrompt: Boolean(promptField.value.trim()),
+    reversed, review: reviewField.checked }, run)
+  let activeNode
+  for (const { key, item, link, icon, status, title: label, number } of nodes) {
+    const [state, title] = cells[key]
+    if (item.dataset.state !== state) item.dataset.state = state
+    text(status, title)
+    text(icon, nodeIcons[state] || number)
+    if (state === 'running') {
+      activeNode = number + ' / ' + label
+      if (link.getAttribute('aria-current') !== 'step') link.setAttribute('aria-current', 'step')
+    } else if (link.hasAttribute('aria-current')) link.removeAttribute('aria-current')
+  }
+  el('#run-node').hidden = !activeNode
+  text(el('#run-node'), activeNode || '')
+  const origin = run ? (isPiJob(job) ? 'Pi 调用' : run.local ? '本页任务' : 'Studio 任务') : '当前草稿'
+  text(el('#workflow-origin'), origin)
+  el('#workflow-origin').classList.toggle('pi', isPiJob(job))
+  document.body.classList.toggle('has-active-run', active)
+  cancelButton.hidden = !active || (!job.id && !(run.local && capabilities.client_cancellation))
+  cancelButton.disabled = !online || cancelling === run || job?.state === 'stopping'
+  text(cancelButton, run?.kind === 'reverse' ? '取消反推' : run?.kind === 'vision' ? '取消看图' : '取消生成')
+  const step = sampling(job)
+  progress.hidden = !step
+  if (step) {
+    if (progress.max !== step.total) progress.max = step.total
+    if (progress.value !== step.step || !progress.hasAttribute('value')) progress.value = step.step
+  } else if (progress.hasAttribute('value')) progress.removeAttribute('value')
+  const meta = el('#run-meta')
+  const details = []
+  if (step) details.push(`${step.step} / ${step.total} 步`)
+  if (job?.attempt === 2) details.push('补画 1 / 1')
+  if (active && Number.isFinite(job.created)) details.push('已用 ' + formatElapsed(Date.now() / 1000 - job.created))
+  meta.hidden = !details.length
+  text(meta, details.join(' · '))
+  let message = notice
+  if (active && !message) message = run.cancelMessage || (cancelling === run ? '已请求取消，等待本机服务确认。' : STATE_LABELS[job.state] || '任务进行中')
+  if (!message && job?.state === 'done') {
+    message = run.kind === 'reverse' ? '反推完成。检查或修改提示词，再点击生成。' :
+      run.kind === 'vision' ? '独立看图已完成，没有生成图片。' : '成图已保存，可在预览或图库查看。'
+  }
+  if (!message && job?.state === 'cancelled') {
+    message = resultImageId(job) ? '已取消补画，首图已保存。' : job.message || '任务已取消。'
+  }
+  if (!message && job?.state === 'error') message = job.message || '任务未完成。'
+  if (!message) message = blockReason() || '写提示词，或上传参考图开始。'
+  text(feedback, message)
+}
+function updateUI() {
   updateControls()
-  try {
-    if (sourceData && !serviceCapabilities) {
-      const status = await api('status')
-      serviceCapabilities = status.capabilities || {}
+  updateWorkflow()
+  syncPreview()
+}
+function editDraft(message = '') {
+  notice = message
+  if (isTerminal(run?.job)) run = undefined
+  updateUI()
+}
+
+function matches(target, snapshot) {
+  return Boolean(snapshot && target && ((target.job.id && snapshot.id === target.job.id) ||
+    (target.local && target.job.client_id && snapshot.client_id === target.job.client_id)))
+}
+function applyJob(target, job) {
+  if (target.kind === 'reverse' && job.state === 'done') {
+    const answer = reverseAnswer(job)
+    if (!answer || target.sourceRevision !== sourceRevision) job = { ...job, state: 'error', message: '没有可用的反推稿，原提示词未修改。' }
+    else {
+      promptField.value = answer
+      reversed = true
     }
-    if (sourceData && serviceCapabilities.image_to_image !== true) {
-      throw new Error('当前 7860 服务不支持图生图，请重启服务后重试。')
-    }
-    const payload = {
-      prompt:promptField.value.trim(), width, height, steps:el('#steps').valueAsNumber,
-      seed:el('#seed').value === '' ? null : el('#seed').valueAsNumber
-    }
-    /** @type {Record<string, unknown>} */
-    const requestBody = payload
-    if (serviceCapabilities?.vision && el('#review').checked) requestBody.review_prompt = payload.prompt
-    if (loraPayload) Object.assign(requestBody, loraPayload)
-    if (sourceData) {
-      requestBody.image_data = sourceData
-      requestBody.image_strength = Number(el('#image-strength').value)
-    }
-    const job = await api('generate', requestBody)
-    seenJob = job.id
-    displayJob(job)
-  } catch (err) {
-    feedback.textContent = err.message
-  } finally {
-    submitting = false
-    updateControls()
+  }
+  const active = isActive(job)
+  const fromCancel = document.activeElement === cancelButton
+  const wasActive = isActive(target.job)
+  target.phase = jobPhase(job, target.kind, target)
+  target.job = { ...job, client_id: job.client_id ?? target.job.client_id }
+  target.checking = false
+  run = target
+  if (!active) {
+    if (cancelling === target) cancelling = undefined
+    const imageId = resultImageId(job)
+    if (isJobId(imageId)) wantedResult = imageId
+  }
+  updateUI()
+  if (wasActive && !active && (fromCancel || (target.restoreFocus && document.activeElement === document.body))) {
+    if (target.kind === 'reverse' && job.state === 'done') promptField.focus()
+    else (target.kind === 'reverse' ? reverseButton : createButton).focus({ preventScroll: true })
   }
 }
-el('#source-image').onchange = async event => {
-  const revision = ++sourceRevision
-  const file = event.target.files?.[0]
-  sourceData = undefined
-  sourceLoading = false
-  el('#source-name').textContent = ''
-  updateSourceControls()
-  if (!file) {
-    updateControls()
+function followSharedJob(job) {
+  if (!isJobId(job?.id)) return
+  const target = { kind: job.mode === 'vision' ? 'vision' : 'render', job: {}, local: false }
+  notice = ''
+  applyJob(target, job)
+}
+async function reconcileJob(snapshot, expected) {
+  const target = run
+  const changed = observed && snapshot?.id !== seenJob
+  const shouldFollow = isJobId(snapshot?.id) && (isActive(snapshot) || changed)
+  observed = true
+  if (target && isActive(target.job)) {
+    const matched = matches(target, snapshot)
+    if (!target.job.id && !matched) {
+      if (target.checking && Date.now() >= (target.recoverAfter || 0) && !cancelling) void cancelJob(target, true)
+      return
+    }
+    let job = snapshot
+    if (!matched || (target.kind === 'reverse' && snapshot.state === 'done')) {
+      const id = target.job.id || snapshot.id
+      const kind = target.kind
+      try { job = await api('jobs/' + id) }
+      catch (error) {
+        if (error.status !== 404) return
+        job = { ...target.job, id, state: 'error', message: kind === 'reverse' && matched ? '无法读取反推结果，原提示词未修改。' : '服务找不到该任务，可能已重启。' }
+      }
+      if (expected !== revision || run !== target) return
+    }
+    if (!matched && !isActive(job) && shouldFollow) {
+      // Retain the already published image but keep the workflow on the current server job.
+      applyJob(target, job)
+      followSharedJob(snapshot)
+      seenJob = snapshot.id
+    } else {
+      applyJob(target, job)
+      if (matched) seenJob = snapshot.id
+    }
     return
   }
-  if (!['image/png','image/jpeg','image/webp'].includes(file.type) || !file.size || file.size > 12 * 1024 * 1024) {
-    event.target.value = ''
-    el('#source-name').textContent = '仅支持 12 MiB 以内 PNG、JPEG 或 WebP'
-    updateControls()
+  if (matches(target, snapshot)) {
+    // A POST with a lost response may finish just before cancellation reaches it.
+    if (!target.job.id && (snapshot.state === 'done' || isActive(snapshot))) {
+      if (target.kind === 'reverse' && snapshot.state === 'done') {
+        try { snapshot = await api('jobs/' + snapshot.id) }
+        catch { return }
+        if (expected !== revision || run !== target) return
+      }
+      applyJob(target, snapshot)
+    }
+  } else if (shouldFollow) followSharedJob(snapshot)
+  seenJob = snapshot?.id
+}
+function requestPoll() {
+  if (polling) pollSoon = true
+  else {
+    clearTimeout(pollTimer)
+    pollTimer = setTimeout(poll, 0)
+  }
+}
+async function poll() {
+  const expected = revision
+  polling = true
+  try {
+    let status
+    try { status = await api('status') }
+    catch {
+      if (expected === revision) {
+        online = false
+        el('#connection').classList.remove('online')
+        text(el('#connection'), '重新连接中…')
+        updateUI()
+      }
+      return
+    }
+    if (expected !== revision) return
+    online = true
+    capabilities = status.capabilities || {}
+    el('#connection').classList.add('online')
+    text(el('#connection'), '本机已连接')
+    text(el('#precision'), status.precision ? 'MLX · ' + status.precision : 'MLX')
+    syncLoras(status.loras)
+    await reconcileJob(status.job, expected)
+    if (expected !== revision) return
+    updateUI()
+    if (!clearing && (!historyLoaded || historyRevision !== status.history_revision || wantedResult)) {
+      try {
+        if (await refreshHistory(expected)) historyRevision = status.history_revision
+      } catch {
+        if (expected === revision && !historyLoaded) text(el('#history-empty'), '未能载入图库，将自动重试。')
+      }
+    }
+  } finally {
+    polling = false
+    const delay = pollSoon ? 0 : isActive(run?.job) ? 780 : 3200
+    pollSoon = false
+    pollTimer = setTimeout(poll, delay)
+  }
+}
+
+async function submit(kind, payload, button) {
+  const client = capabilities.client_cancellation ? studioClientId() : undefined
+  const owner = {
+    local: true, kind, mode, review: Boolean(payload.review_prompt), sourceRevision,
+    restoreFocus: document.activeElement === button,
+    job: { state: 'submitting', mode: kind === 'reverse' ? 'vision' : undefined, created: Date.now() / 1000, client_id: client }
+  }
+  owner.phase = jobPhase(owner.job, kind)
+  run = owner
+  if (kind === 'render') view = 'result'
+  notice = ''
+  revision++
+  updateUI()
+  if (owner.restoreFocus && !cancelButton.hidden && !cancelButton.disabled) cancelButton.focus({ preventScroll: true })
+  requestPoll()
+  try {
+    const job = await api(kind === 'reverse' ? 'vision' : 'generate', { ...payload, client_id: client }, 60000)
+    if (!isJobId(job?.id)) throw new Error('服务没有返回可用的任务 ID。')
+    if (run === owner && !owner.job.id && owner.job.state !== 'cancelled') {
+      revision++
+      applyJob(owner, job)
+    }
+  } catch (error) {
+    if (run !== owner || owner.job.id || isTerminal(owner.job)) return
+    revision++
+    if ((!error.status || [500, 502, 504].includes(error.status)) && client) {
+      owner.job.state = 'checking'
+      owner.checking = true
+      updateUI()
+    } else applyJob(owner, { ...owner.job, state: 'error', message: errorText(error) })
+  } finally {
+    requestPoll()
+  }
+}
+async function cancelJob(target, recovery = false) {
+  if (cancelling || !target || !isActive(target.job) || !online || target.job.state === 'stopping') return
+  const id = target.job.id
+  const client = target.local && target.job.client_id
+  if (!id && !client) return
+  cancelling = target
+  notice = ''
+  target.cancelMessage = ''
+  updateUI()
+  try {
+    const job = await api(id ? 'cancel/' + id : 'cancel-by-client/' + client, {}, 60000)
+    if (run !== target || !isActive(target.job)) return
+    revision++
+    if (isJobId(job?.id)) applyJob(target, job)
+    else if (!target.job.id && job?.state === 'cancelled') {
+      applyJob(target, { ...target.job, state: 'cancelled', message: recovery ? '没有收到任务编号，已停止等待这次提交。' : undefined })
+    }
+  } catch (error) {
+    if (run === target && isActive(target.job)) {
+      target.cancelMessage = error.status === 409 ? '任务可能已结束，正在刷新状态。' : errorText(error)
+      if (recovery) target.recoverAfter = Date.now() + 5000
+    }
+  } finally {
+    if (cancelling === target) cancelling = undefined
+    updateUI()
+    requestPoll()
+  }
+}
+
+form.onsubmit = event => {
+  event.preventDefault()
+  if (blockReason()) return
+  if (!promptField.value.trim()) {
+    const error = '请先输入画面描述，或从参考图反推。'
+    editDraft(error)
+    promptField.focus()
+    return
+  }
+  const [width, height] = sizeField.value.split('x').map(Number)
+  try {
+    const payload = generationPayload({ mode, source: sourceData, capabilities, width, height,
+      prompt: promptField.value, steps: stepsField.valueAsNumber, seed: seedField.value === '' ? null : seedField.valueAsNumber,
+      imageStrength: el('#image-strength').valueAsNumber, controlStrength: el('#control-strength').valueAsNumber,
+      review: reviewField.checked, lora: currentLora(), loraScale: loraScale.valueAsNumber })
+    void submit('render', payload, createButton)
+  } catch (error) { editDraft(errorText(error)) }
+}
+reverseButton.onclick = () => {
+  if (!reverseButton.disabled) void submit('reverse', reversePayload(sourceData, instructionField.value), reverseButton)
+}
+cancelButton.onclick = () => { void cancelJob(run) }
+
+sourceField.onchange = async event => {
+  const mine = ++sourceRevision
+  const file = event.target.files?.[0]
+  reversed = false
+  sourceData = undefined
+  sourceLoading = false
+  setSourcePreview()
+  if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > 12 * 1024 * 1024) {
+    sourceField.value = ''
+    text(el('#source-name'), file ? '请选择 12 MiB 内的 PNG、JPEG 或 WebP。' : 'PNG、JPEG、WebP · 最大 12 MiB')
+    if (!modeChosen) setMode('text')
+    editDraft()
     return
   }
   sourceLoading = true
-  updateControls()
-  let data
+  text(el('#source-name'), '正在读取 ' + file.name)
+  editDraft()
   try {
-    data = await new Promise((resolve, reject) => {
+    const data = await new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(reader.result)
-      reader.onerror = () => reject(new Error('无法读取源图'))
+      reader.onerror = reader.onabort = () => reject(new Error('无法读取参考图，请重新选择。'))
       reader.readAsDataURL(file)
     })
+    if (mine !== sourceRevision) return
+    sourceData = data
+    setSourcePreview()
+    text(el('#source-name'), file.name)
+    if (!modeChosen) setMode(capabilities.controlnet_canny ? 'canny' : 'edit')
+    view = mode === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
   } catch (error) {
-    if (revision !== sourceRevision) return
-    event.target.value = ''
-    sourceLoading = false
-    feedback.textContent = error.message
-    updateControls()
-    return
+    if (mine !== sourceRevision) return
+    sourceField.value = ''
+    text(el('#source-name'), errorText(error))
+    if (!modeChosen) setMode('text')
+  } finally {
+    if (mine === sourceRevision) {
+      sourceLoading = false
+      updateUI()
+    }
   }
-  if (revision !== sourceRevision) return
-  sourceData = data
-  sourceLoading = false
-  el('#source-name').textContent = sourceData ? file.name : ''
-  if (!busy) feedback.textContent = ''
-  updateSourceControls()
-  updateControls()
 }
 el('#clear-source').onclick = () => {
   clearSourceInput()
-  updateControls()
+  if (!modeChosen) setMode('text')
+  editDraft()
+  sourceField.focus()
 }
-el('#image-strength').oninput = event => { el('#strength-value').textContent = event.target.value; syncRange(event.target) }
+function chooseMode(next) {
+  if (next !== mode && sourceData) view = next === 'text' ? 'result' : next === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
+  modeChosen = true
+  setMode(next)
+  editDraft()
+}
+for (const item of modes) {
+  item.onclick = () => chooseMode(item.value)
+  item.onchange = () => { if (item.checked && item.value !== mode) chooseMode(item.value) }
+}
+el('#image-strength').oninput = () => { rangeValue('#image-strength', '#strength-value'); editDraft() }
+el('#control-strength').oninput = () => { rangeValue('#control-strength', '#control-value'); editDraft() }
 loraField.onchange = () => {
   const item = currentLora()
   if (item) setLoraScale(item.scale)
-  if (!busy && !submitting) feedback.textContent = ''
-  updateLoraUI()
+  editDraft()
 }
 loraScale.oninput = () => {
   if (loraScale.step === 'any') setLoraScale(Math.max(0.05, Math.round(loraScale.valueAsNumber * 20) / 20))
-  el('#lora-scale-value').textContent = formatScale(loraScale.value)
   syncRange(loraScale)
+  editDraft()
 }
-el('#cancel').onclick = async () => {
-  const id = seenJob
-  jobRevision++
-  el('#cancel').disabled = true
-  try {
-    const job = await api('cancel/' + id, {})
-    if (seenJob === id && job.id === id) {
-      jobRevision++
-      displayJob(job)
-    }
-  } catch (err) {
-    if (seenJob === id && busy) feedback.textContent = err.message
-  }
+promptField.oninput = () => { reversed = false; editDraft() }
+instructionField.oninput = () => editDraft()
+instructionField.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault() }
+reviewField.onchange = () => editDraft()
+stepsField.oninput = seedField.oninput = () => editDraft()
+el('#clear').onclick = () => { promptField.value = ''; reversed = false; editDraft(); promptField.focus() }
+el('#random').onclick = () => { seedField.value = crypto.getRandomValues(new Uint32Array(1))[0]; editDraft() }
+el('#reuse').onclick = () => { if (selected && !el('#reuse').disabled) restore(selected) }
+for (const button of ratios) button.onclick = () => { chooseRatio(button.dataset.ratio); editDraft() }
+sizeField.onchange = () => { updateSize(); editDraft() }
+
+function revealPreview(event, next) {
+  event.preventDefault()
+  view = next
+  paintPreview()
+  const panel = el('#result-panel')
+  panel.focus({ preventScroll: true })
+  // Don't jump the document to a sticky desktop canvas that's already visible.
+  const top = Math.max(0, el('.run-strip').getBoundingClientRect().bottom)
+  const y = panel.getBoundingClientRect().top
+  if (y < top || y > innerHeight - 160) panel.scrollIntoView({ block: 'start' })
 }
+for (const button of viewButtons) button.onclick = () => {
+  view = button.dataset.view
+  paintPreview()
+}
+el('#inspect-source').onclick = event => revealPreview(event, mode === 'canny' && capabilities.canny_preview ? 'overlay' : 'original')
+el('#inspect-size').onclick = event => revealPreview(event, capabilities.canny_preview ? 'edges' : 'original')
+el('[data-node="result"] a').onclick = event => revealPreview(event, 'result')
+el('#retry-preview').onclick = () => {
+  if (!outline) return
+  delete outline.error
+  syncPreview()
+  viewButtons.find(button => button.dataset.view === view)?.focus({ preventScroll: true })
+}
+
 el('#select-history').onclick = () => {
   marked = marked ? undefined : new Set()
-  updateSelection()
+  updateSelection(true)
 }
 el('#select-all').onclick = () => {
-  if (marked.size === gallery.childElementCount) marked.clear()
-  else marked = new Set(Array.from(gallery.children, button => button.dataset.id))
-  updateSelection()
+  if (!marked) return
+  if (marked.size === historyButtons.size) marked.clear()
+  else marked = new Set(historyButtons.keys())
+  updateSelection(true)
 }
 el('#clear-history').onclick = () => {
+  if (!marked?.size || el('#clear-history').disabled) return
   const ids = [...marked]
-  el('#history-count').textContent = ids.length
+  text(el('#history-count'), String(ids.length))
   el('#trash-history').onclick = () => clearHistory(ids)
   clearDialog.showModal()
 }
 el('#keep-history').onclick = () => clearDialog.close()
 async function clearHistory(ids) {
   clearDialog.close()
+  if (isActive(run?.job) || clearing) return
   clearing = true
-  updateControls()
-  feedback.textContent = '正在删除选中的图片…'
+  revision++
+  updateUI()
+  updateSelection(true)
+  text(el('#history-status'), '正在将选中图片移到废纸篓…')
   try {
-    const result = await api('history/clear', {ids})
+    const result = await api('history/clear', { ids }, 65000)
     marked = undefined
-    feedback.textContent = '已将 ' + result.cleared + ' 张图片移到废纸篓。'
-  } catch (err) {
-    feedback.textContent = err.message
+    if (ids.includes(wantedResult)) wantedResult = undefined
+    text(el('#history-status'), '已将 ' + result.cleared + ' 张图片移到废纸篓。')
+  } catch (error) {
+    text(el('#history-status'), errorText(error))
   } finally {
-    try { await refreshHistory(selected?.id) }
-    catch { loaded = false }
+    historyRevision = undefined
     clearing = false
-    updateControls()
+    updateUI()
+    updateSelection(true)
+    requestPoll()
+    el('#select-history').focus({ preventScroll: true })
   }
 }
-el('#clear').onclick = () => { promptField.value = ''; feedback.textContent = ''; promptField.focus() }
-el('#random').onclick = () => { el('#seed').value = crypto.getRandomValues(new Uint32Array(1))[0] }
-el('#reuse').onclick = () => { restore(selected); promptField.focus() }
-for (const button of ratios) button.onclick = () => chooseRatio(button.dataset.ratio)
-sizeField.onchange = updateSize
-el('#zoom').onclick = el('.picture').onclick = () => {
-  el('#lightbox img').src = el('#hero').src
-  el('#lightbox').showModal()
+el('#zoom').onclick = el('#result-picture').onclick = () => {
+  if (!selected || view !== 'result') return
+  lightbox.querySelector('img').src = el('#hero').src
+  lightbox.showModal()
 }
-el('#lightbox').onclick = () => el('#lightbox').close()
+el('#close').onclick = () => lightbox.close()
+lightbox.onclick = event => { if (event.target === lightbox) lightbox.close() }
+el('#hero').onload = event => event.target.classList.add('reveal')
+
 chooseRatio('16:9')
-syncRange(el('#image-strength'))
+rangeValue('#image-strength', '#strength-value')
+rangeValue('#control-strength', '#control-value')
 syncRange(loraScale)
-poll()
+updateUI()
+requestPoll()

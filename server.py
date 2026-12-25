@@ -22,7 +22,7 @@ import warnings
 from contextlib import asynccontextmanager
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import httpx
 import uvicorn
@@ -30,7 +30,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from PIL import Image, ImageChops, ImageMath, ImageOps
+from PIL import ExifTags, Image, ImageChops, ImageMath, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -49,6 +49,7 @@ MAX_OUTPUT_SIDE = 2048
 MAX_OUTPUT_PIXELS = MAX_OUTPUT_SIDE ** 2
 MAX_SOURCE_BYTES = 12 * 1024 * 1024
 MAX_SOURCE_PIXELS = 16_777_216
+MAX_JPEG_PIXELS = 2 * MAX_SOURCE_PIXELS
 MAX_REQUEST_BYTES = 18 * 1024 * 1024
 MODEL_WAIT_SECONDS = 360
 HANDOFF_TTL = 10
@@ -67,6 +68,7 @@ LORA_MAX_SCALE = 1.5
 PROMPT_LIMIT = 3000
 LORA_SHA256_PATTERN = re.compile(r'[0-9a-f]{64}')
 _LORA_HASH_CACHE = {}
+OutputSide = Annotated[int, Field(ge=512, le=MAX_OUTPUT_SIDE, multiple_of=16)]
 
 
 class Prompt(BaseModel):
@@ -95,8 +97,8 @@ class VisionRequest(ImageInput):
 
 
 class Settings(Prompt, ImageInput):
-    width: int = Field(default=768, ge=512, le=MAX_OUTPUT_SIDE, multiple_of=16)
-    height: int = Field(default=1024, ge=512, le=MAX_OUTPUT_SIDE, multiple_of=16)
+    width: OutputSide = 768
+    height: OutputSide = 1024
     steps: int = Field(default=MODEL['steps'], ge=1, le=20)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
     image_strength: float = Field(default=0.75, ge=0, le=1)
@@ -142,6 +144,13 @@ class Verdict(BaseModel):
 
 class ClearHistory(BaseModel):
     ids: list[str] = Field(min_length=1)
+
+
+class CannyPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
+    image_data: str = Field(max_length=16_777_280)
+    width: OutputSide
+    height: OutputSide
 
 
 class LoraError(RuntimeError):
@@ -356,6 +365,13 @@ def controlnet_cli():
 def canny_available():
     return (os.access(controlnet_cli(), os.X_OK) and find_spec('cv2') is not None
             and controlnet.installed(CONTROLNET_WEIGHTS))
+
+
+def canny_preview_available():
+    try:
+        return find_spec('cv2') is not None
+    except (ImportError, ValueError):
+        return False
 
 
 def build_render_args(job, folder, cli, weights, lora_path=None, lora_scale=None):
@@ -594,34 +610,50 @@ def loaded_model_ids(status):
     return loaded
 
 
-def decode_source_image(data_url, folder, control_size=None):
+class SourceImageError(ValueError):
+    pass
+
+
+def check_source_size(size, limit):
+    width, height = size
+    if width < 1 or height < 1:
+        raise SourceImageError('源图尺寸无效')
+    if width * height > limit:
+        raise SourceImageError(f'源图像素数超过 {limit:,}，请缩小参考图后重试。')
+
+
+def normalize_source_image(data_url, control_size=None, save_path=None):
     match = re.fullmatch(r'data:image/(?:png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})', data_url)
     if not match:
-        raise ValueError('源图必须是 PNG、JPEG 或 WebP data URL')
+        raise SourceImageError('源图必须是 PNG、JPEG 或 WebP data URL')
     declared_format = {'png': 'PNG', 'jpeg': 'JPEG', 'webp': 'WEBP'}[data_url[11:data_url.index(';')]]
     try:
         raw = base64.b64decode(match[1], validate=True)
-    except (ValueError, base64.binascii.Error) as exc:
-        raise ValueError('源图编码无效') from exc
+    except ValueError as exc:
+        raise SourceImageError('源图编码无效') from exc
     if not raw or len(raw) > MAX_SOURCE_BYTES:
-        raise ValueError('源图文件超过 12 MiB 或为空')
-    width, height = header_dimensions(raw, declared_format)
-    if width < 1 or height < 1 or width * height > MAX_SOURCE_PIXELS:
-        raise ValueError('源图像素数超过 16,777,216')
+        raise SourceImageError('源图文件超过 12 MiB 或为空')
+    limit = MAX_JPEG_PIXELS if declared_format == 'JPEG' else MAX_SOURCE_PIXELS
     try:
+        check_source_size(header_dimensions(raw, declared_format), limit)
         with warnings.catch_warnings():
             warnings.simplefilter('error', Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw), formats=(declared_format,)) as source:
                 if source.format != declared_format:
-                    raise ValueError('源图格式不受支持')
-                initial_width, initial_height = source.size
-                if initial_width < 1 or initial_height < 1 or initial_width * initial_height > MAX_SOURCE_PIXELS:
-                    raise ValueError('源图像素数超过 16,777,216')
-                source = ImageOps.exif_transpose(source)
+                    raise SourceImageError('源图格式不受支持')
                 width, height = source.size
-                if width < 1 or height < 1 or width * height > MAX_SOURCE_PIXELS:
-                    raise ValueError('源图像素数超过 16,777,216')
-                source.load()
+                check_source_size(source.size, limit)
+                reduced = width * height > MAX_SOURCE_PIXELS
+                if reduced:
+                    # Reduce in the JPEG decoder before exif_transpose loads pixels.
+                    source.draft(None, (max(1, width // 2), max(1, height // 2)))
+                    check_source_size(source.size, MAX_SOURCE_PIXELS)
+                    if source.getexif().get(ExifTags.Base.Orientation) in (5, 6, 7, 8):
+                        width, height = height, width
+                source = ImageOps.exif_transpose(source)
+                check_source_size(source.size, MAX_SOURCE_PIXELS)
+                if not reduced:
+                    width, height = source.size
                 has_alpha = source.mode in ('RGBA', 'LA') or 'transparency' in source.info
                 if control_size is None:
                     source = source.convert('RGBA' if has_alpha else 'RGB')
@@ -640,23 +672,69 @@ def decode_source_image(data_url, folder, control_size=None):
                                           Image.Resampling.LANCZOS)
                     if has_alpha:
                         source = Image.alpha_composite(Image.new('RGBA', control_size, 'white'), source).convert('RGB')
-                source.save(folder / 'source.png', format='PNG')
-    except (OSError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
-        raise ValueError('无法安全解码源图') from exc
+                if save_path is not None:
+                    source.save(save_path, format='PNG')
+    except SourceImageError:
+        raise
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise SourceImageError('无法安全解码源图，请重新导出为 PNG、JPEG 或 WebP。') from exc
+    return source, width, height
+
+
+def decode_source_image(data_url, folder, control_size=None):
+    _, width, height = normalize_source_image(data_url, control_size, folder / 'source.png')
     return width, height
+
+
+class PreviewUnavailable(RuntimeError):
+    pass
+
+
+class PreviewCancelled(Exception):
+    pass
+
+
+def canny_preview_frames(data_url, width, height, stop):
+    if stop.is_set():
+        raise PreviewCancelled()
+    try:
+        import cv2
+        import numpy as np
+    except ImportError as exc:
+        raise PreviewUnavailable('OpenCV is unavailable') from exc
+    source, _, _ = normalize_source_image(data_url, (width, height))
+    if stop.is_set():
+        raise PreviewCancelled()
+    # Match mflux 0.25.0 ZImageControlnetUtil._preprocess(control_type=canny).
+    gray = np.array(source.convert('L'), dtype=np.uint8)
+    edges = cv2.Canny(gray, 100, 200)
+    if stop.is_set():
+        raise PreviewCancelled()
+    edge_buffer = io.BytesIO()
+    Image.fromarray(edges).save(edge_buffer, format='PNG')
+    if stop.is_set():
+        raise PreviewCancelled()
+    crop_buffer = io.BytesIO()
+    source.save(crop_buffer, format='JPEG', quality=90)
+    if stop.is_set():
+        raise PreviewCancelled()
+    return {
+        'crop': 'data:image/jpeg;base64,' + base64.b64encode(crop_buffer.getvalue()).decode('ascii'),
+        'edges': 'data:image/png;base64,' + base64.b64encode(edge_buffer.getvalue()).decode('ascii'),
+    }
 
 
 def header_dimensions(raw, declared_format):
     if declared_format == 'PNG':
         if raw[:8] != b'\x89PNG\r\n\x1a\n' or raw[12:16] != b'IHDR' or len(raw) < 24:
-            raise ValueError('源图尺寸无法安全解析')
+            raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
         return struct.unpack('>II', raw[16:24])
     if declared_format == 'WEBP':
         if raw[:4] != b'RIFF' or raw[8:12] != b'WEBP' or len(raw) < 30:
-            raise ValueError('源图尺寸无法安全解析')
+            raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
         riff_size = struct.unpack('<I', raw[4:8])[0] + 8
         if riff_size > len(raw):
-            raise ValueError('源图尺寸无法安全解析')
+            raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
         offset = 12
         while offset + 8 <= riff_size:
             chunk = raw[offset:offset + 4]
@@ -664,7 +742,7 @@ def header_dimensions(raw, declared_format):
             data = offset + 8
             end = data + size
             if end > riff_size:
-                raise ValueError('源图尺寸无法安全解析')
+                raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
             if chunk == b'VP8 ' and size >= 10 and raw[data + 3:data + 6] == b'\x9d\x01\x2a':
                 width, height = struct.unpack('<HH', raw[data + 6:data + 10])
                 return width & 0x3fff, height & 0x3fff
@@ -675,9 +753,9 @@ def header_dimensions(raw, declared_format):
                 bits = int.from_bytes(raw[data + 1:data + 5], 'little')
                 return (bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1
             offset = end + (size & 1)
-        raise ValueError('源图尺寸无法安全解析')
+        raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
     if raw[:2] != b'\xff\xd8':
-        raise ValueError('源图尺寸无法安全解析')
+        raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
     sof_markers = (set(range(0xc0, 0xc4)) | set(range(0xc5, 0xc8)) |
                    set(range(0xc9, 0xcc)) | set(range(0xcd, 0xd0)))
     offset = 2
@@ -704,7 +782,7 @@ def header_dimensions(raw, declared_format):
         if marker == 0xda:
             break
         offset += length
-    raise ValueError('源图尺寸无法安全解析')
+    raise SourceImageError('源图尺寸无法安全解析，请确认文件格式或重新导出。')
 
 
 def save_image(folder, job):
@@ -849,13 +927,15 @@ async def cleanup_process_group(proc, process_group, completed):
         await proc.wait()
 
 
-async def await_task_with_cancel(task):
+async def await_task_with_cancel(task, on_cancel=None):
     cancelled = False
     while not task.done():
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
             cancelled = True
+            if on_cancel is not None:
+                on_cancel()
         except BaseException:
             if cancelled:
                 raise asyncio.CancelledError
@@ -952,6 +1032,9 @@ async def generate(job, source_data=None, retry=None):
         job['state'] = 'cancelled'
         remember_terminal_job(job)
         raise
+    except SourceImageError as exc:
+        job.update(state='error', message=str(exc))
+        remember_terminal_job(job)
     except AdmissionUnavailable:
         job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
         remember_terminal_job(job)
@@ -990,9 +1073,15 @@ async def analyze(job, request):
     except asyncio.CancelledError:
         job['state'] = 'cancelled'
         raise
+    except SourceImageError as exc:
+        job.update(state='error', message=str(exc))
+    except AdmissionUnavailable:
+        job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
+    except TimeoutError:
+        job.update(state='error', message='看图超时，请稍后重试。')
     except Exception as exc:
         logging.warning('Vision task failed: %s', type(exc).__name__)
-        job.update(state='error', message='看图失败，请检查图片、视觉模型和内存交接状态。')
+        job.update(state='error', message='看图失败，请检查视觉模型和内存交接状态。')
     finally:
         remember_terminal_job(job)
 
@@ -1014,6 +1103,7 @@ async def lifespan(app):
     app.state.history_revision = 0
     app.state.job = None
     app.state.control_lock = asyncio.Lock()
+    app.state.preview_running = False
     app.state.pending_cancellations = {}
     app.state.terminal_jobs = {}
     yield
@@ -1098,6 +1188,31 @@ async def local_only(request: Request, call_next):
 app.add_middleware(RequestBodyLimitMiddleware, limit=MAX_REQUEST_BYTES)
 
 
+@app.post('/api/canny-preview')
+async def canny_preview(request: CannyPreviewRequest):
+    if not canny_preview_available():
+        raise HTTPException(503, '本地 OpenCV 不可用，无法生成 Canny 预览')
+    if app.state.preview_running:
+        raise HTTPException(429, '已有 Canny 预览正在处理，请稍后再试')
+    app.state.preview_running = True
+    stop = threading.Event()
+    try:
+        worker = asyncio.create_task(asyncio.to_thread(
+            canny_preview_frames, request.image_data, request.width, request.height, stop))
+        result, cancelled = await await_task_with_cancel(worker, on_cancel=stop.set)
+        if cancelled:
+            raise asyncio.CancelledError
+        return result
+    except PreviewUnavailable:
+        raise HTTPException(503, '本地 OpenCV 不可用，无法生成 Canny 预览') from None
+    except PreviewCancelled:
+        raise asyncio.CancelledError
+    except SourceImageError as exc:
+        raise HTTPException(422, str(exc)) from None
+    finally:
+        app.state.preview_running = False
+
+
 @app.get('/api/status')
 async def status():
     job = app.state.job
@@ -1109,6 +1224,7 @@ async def status():
             'models': {DEFAULT_MODEL: MODEL},
             'loras': lora_status_entries(),
             'capabilities': {'image_to_image': True, 'controlnet_canny': canny_available(),
+                             'canny_preview': canny_preview_available(),
                              'client_cancellation': True, 'history_revision': True,
                              'vision': vision.installed(), 'vision_model': vision.MODEL}}
 
