@@ -4,133 +4,180 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Z-Image Studio</title>
-  <link rel="stylesheet" href="/studio.css?v=18">
-  <script type="module" src="/studio.js?v=41"></script>
+  <link rel="stylesheet" href="/studio.css?v=21">
+  <script type="module" src="/studio.js?v=44"></script>
 </head>
 <body>
-<header class="topbar">
+<header class="topbar" id="top">
   <div class="shell topbar-inner">
     <a class="brand" href="#top"><span class="mark" aria-hidden="true"></span>Z-Image <span>Studio</span></a>
+    <h1 class="sr-only" id="workflow-title">Z-Image Studio 创作工作流</h1>
+    <nav class="workflow" aria-labelledby="workflow-title">
+      <ol class="nodes" role="list">
+        <li data-node="source"><a href="#reference-panel"><span class="node-icon" aria-hidden="true">01</span><span class="node-copy"><strong>参考图</strong><span class="node-status"></span></span></a></li>
+        <li data-node="prompt"><a href="#prompt-panel"><span class="node-icon" aria-hidden="true">02</span><span class="node-copy"><strong>提示词</strong><span class="node-status"></span></span></a></li>
+        <li data-node="render"><a href="#render-panel"><span class="node-icon" aria-hidden="true">03</span><span class="node-copy"><strong>生成</strong><span class="node-status"></span></span></a></li>
+        <li data-node="review"><a href="#review-panel"><span class="node-icon" aria-hidden="true">04</span><span class="node-copy"><strong>复核</strong><span class="node-status"></span></span></a></li>
+        <li data-node="result"><a href="#result-panel"><span class="node-icon" aria-hidden="true">05</span><span class="node-copy"><strong>结果</strong><span class="node-status"></span></span></a></li>
+      </ol>
+    </nav>
     <div class="system">
+      <span id="workflow-origin" class="chip">当前草稿</span>
       <a class="top-link" href="#library">图库</a>
       <span class="connection" id="connection" role="status">正在连接</span>
       <span class="chip" id="precision">MLX</span>
     </div>
   </div>
 </header>
-<main class="shell" id="top">
-  <section class="workflow" aria-labelledby="workflow-title">
-    <div class="workflow-heading">
-      <div><p class="eyebrow">LOCAL IMAGE STUDIO</p><h1 id="workflow-title">创作工作流</h1></div>
-      <span id="workflow-origin" class="chip">当前草稿</span>
-    </div>
-    <ol class="nodes" role="list">
-      <li data-node="source"><a href="#reference-panel"><span class="node-icon" aria-hidden="true">01</span><span class="node-copy"><strong>参考图</strong><span class="node-status"></span></span></a></li>
-      <li data-node="prompt"><a href="#prompt-panel"><span class="node-icon" aria-hidden="true">02</span><span class="node-copy"><strong>提示词</strong><span class="node-status"></span></span></a></li>
-      <li data-node="render"><a href="#render-panel"><span class="node-icon" aria-hidden="true">03</span><span class="node-copy"><strong>生成</strong><span class="node-status"></span></span></a></li>
-      <li data-node="review"><a href="#review-panel"><span class="node-icon" aria-hidden="true">04</span><span class="node-copy"><strong>复核</strong><span class="node-status"></span></span></a></li>
-      <li data-node="result"><a href="#result-panel"><span class="node-icon" aria-hidden="true">05</span><span class="node-copy"><strong>结果</strong><span class="node-status"></span></span></a></li>
-    </ol>
-  </section>
-  <div class="run-strip">
-    <div class="run-copy">
-      <div id="feedback" role="status">连接本机服务后即可开始。</div>
-      <span id="run-node" class="chip" hidden></span><span id="run-meta" hidden></span>
-    </div>
-    <progress id="progress" aria-label="实际采样步数" hidden></progress>
-    <button class="primary" id="create" type="submit" form="controls" aria-describedby="feedback" disabled>生成图片</button>
-    <button id="cancel" class="danger" type="button" hidden>取消任务</button>
-  </div>
 
-  <div class="workspace">
-    <form id="controls" aria-label="创作参数">
-      <fieldset id="draft-fields">
-        <section class="panel form-panel" id="reference-panel" aria-labelledby="reference-title" tabindex="-1">
-          <div class="section-heading"><span class="section-index" aria-hidden="true">01</span><h2 id="reference-title">参考图与模式</h2></div>
-          <div class="source-row">
-            <img id="source-preview" alt="参考图预览" hidden>
-            <label class="upload">选择参考图<input id="source-image" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="source-name"></label>
-            <div id="source-name" role="status">PNG、JPEG、WebP · 最大 12 MiB</div>
-            <button type="button" class="flat" id="clear-source" hidden>移除</button>
-            <a href="#result-panel" id="inspect-source" hidden>查看参考图</a>
-          </div>
-          <fieldset class="modes">
-            <legend>生成模式</legend>
-            <label><input type="radio" name="mode" value="text" checked><span>文生图</span></label>
-            <label><input type="radio" name="mode" value="edit"><span>普通图生图</span></label>
-            <label><input type="radio" name="mode" value="canny"><span>Canny 控轮廓</span></label>
+<main class="shell workbench">
+  <div class="workspace" id="workspace">
+    <aside class="panel control-rail" aria-label="创作控制栏">
+      <div class="controls-body" id="controls-body">
+        <form id="controls" aria-label="创作参数">
+          <fieldset id="draft-fields">
+            <section class="form-section" id="reference-panel" aria-labelledby="reference-title" tabindex="-1">
+              <div class="section-heading">
+                <span class="section-index" aria-hidden="true">01</span>
+                <h2 id="reference-title">模式与参考图</h2>
+                <a href="#result-panel" id="inspect-source" class="section-link end" hidden>查看参考图</a>
+              </div>
+              <fieldset class="modes">
+                <legend class="sr-only">生成模式</legend>
+                <label><input type="radio" name="mode" value="text" checked><span>文生图</span></label>
+                <label><input type="radio" name="mode" value="edit"><span>普通图生图</span></label>
+                <label><input type="radio" name="mode" value="canny"><span>Canny 控轮廓</span></label>
+              </fieldset>
+              <div class="source-row" id="source-dropzone">
+                <img id="source-preview" alt="参考图预览" hidden>
+                <label class="upload"><span id="upload-label">选择参考图</span><input id="source-image" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="source-name"></label>
+                <div id="source-name" role="status">拖入或粘贴图片 · ≤ 12 MiB</div>
+                <button type="button" class="flat" id="clear-source" hidden>移除</button>
+              </div>
+              <p class="hint" id="mode-hint"></p>
+              <div class="range-field" id="image-settings" hidden>
+                <label for="image-strength">原图保留度</label>
+                <input id="image-strength" type="range" min="0" max="1" step="0.01" value="0.75">
+                <output id="strength-value" for="image-strength">0.75</output>
+              </div>
+              <div class="range-field" id="canny-settings" hidden>
+                <label for="control-strength">轮廓强度</label>
+                <input id="control-strength" type="range" min="0" max="1" step="0.01" value="0.85">
+                <output id="control-value" for="control-strength">0.85</output>
+              </div>
+            </section>
+
+            <section class="form-section" id="prompt-panel" aria-labelledby="prompt-title" tabindex="-1">
+              <div class="section-heading">
+                <span class="section-index" aria-hidden="true">02</span>
+                <h2 id="prompt-title">提示词</h2>
+                <span class="chip reverse-badge" id="reverse-badge" hidden>Qwen3-VL</span>
+                <button type="button" class="flat end" id="clear">清空</button>
+              </div>
+              <div class="reverse-box" id="reverse-box" hidden>
+                <label for="instruction" class="sr-only">想改哪些地方（选填）</label>
+                <div class="reverse-inline">
+                  <input id="instruction" type="text" maxlength="1500" placeholder="想改哪些地方？（选填）">
+                  <button id="reverse" type="button" aria-describedby="reverse-hint" disabled>反推提示词</button>
+                </div>
+                <p class="hint" id="reverse-hint">反推成功后替换下方草稿，可编辑；不会自动生图。</p>
+              </div>
+              <label for="prompt" class="sr-only">画面描述</label>
+              <textarea id="prompt" maxlength="3000" required placeholder="描述主体、环境、材质、光线和画面风格…"></textarea>
+            </section>
+
+            <section class="form-section" id="render-panel" aria-labelledby="render-title" tabindex="-1">
+              <div class="section-heading">
+                <span class="section-index" aria-hidden="true">03</span>
+                <h2 id="render-title">生成设置</h2>
+                <span id="pixels" class="chip end"></span>
+              </div>
+              <div class="ratios" id="ratios" role="group" aria-label="画幅比例">
+                <button type="button" data-ratio="16:9"><b></b>16:9</button>
+                <button type="button" data-ratio="3:2"><b></b>3:2</button>
+                <button type="button" data-ratio="4:3"><b></b>4:3</button>
+                <button type="button" data-ratio="1:1"><b></b>1:1</button>
+                <button type="button" data-ratio="3:4"><b></b>3:4</button>
+                <button type="button" data-ratio="2:3"><b></b>2:3</button>
+                <button type="button" data-ratio="9:16"><b></b>9:16</button>
+              </div>
+              <div class="render-params">
+                <div class="field">
+                  <label for="size">分辨率</label>
+                  <select id="size"></select>
+                </div>
+                <div class="field">
+                  <label for="steps">步数</label>
+                  <input id="steps" type="number" min="1" max="20" value="9" required>
+                </div>
+                <div class="field">
+                  <label for="seed">随机种子</label>
+                  <div class="seed">
+                    <input id="seed" type="number" min="0" max="4294967295" placeholder="随机">
+                    <button type="button" id="random" aria-label="随机填入种子" title="随机填入种子">⚄</button>
+                  </div>
+                </div>
+              </div>
+              <div class="lora" id="lora-options">
+                <div class="lora-row">
+                  <label for="lora">风格 <span class="hint">LoRA</span></label>
+                  <select id="lora"><option value="">原始模型（不使用 LoRA）</option></select>
+                </div>
+                <div class="range-field" id="lora-strength" hidden>
+                  <label for="lora-scale">风格强度</label>
+                  <input id="lora-scale" type="range" min="0.05" max="1.5" step="0.05" value="0.6">
+                  <output id="lora-scale-value" for="lora-scale">0.60</output>
+                </div>
+                <p class="hint" id="lora-hint" hidden></p>
+              </div>
+              <p class="hint" id="canny-lora-note" hidden>Canny 不使用 LoRA；切回文生图或普通图生图会恢复已选风格。 <a href="#result-panel" id="inspect-size" hidden>查看轮廓</a></p>
+            </section>
+
+            <section class="form-section form-section-review" id="review-panel" aria-labelledby="review-title" tabindex="-1">
+              <div class="review-row">
+                <span class="section-index" aria-hidden="true">04</span>
+                <h2 id="review-title" class="sr-only">成图复核</h2>
+                <label class="review-option"><input id="review" type="checkbox" aria-describedby="review-hint">生成后视觉复核</label>
+                <span class="hint review-inline-hint" id="review-hint">按描述检查，不补画</span>
+              </div>
+            </section>
           </fieldset>
-          <p class="hint" id="mode-hint"></p>
-          <div class="range-field" id="image-settings" hidden>
-            <label for="image-strength">原图保留度</label><output id="strength-value" for="image-strength">0.75</output>
-            <input id="image-strength" type="range" min="0" max="1" step="0.01" value="0.75">
-          </div>
-          <div class="range-field" id="canny-settings" hidden>
-            <label for="control-strength">轮廓控制强度</label><output id="control-value" for="control-strength">0.85</output>
-            <input id="control-strength" type="range" min="0" max="1" step="0.01" value="0.85">
-          </div>
-        </section>
+        </form>
+      </div>
 
-        <section class="panel form-panel" id="prompt-panel" aria-labelledby="prompt-title" tabindex="-1">
-          <div class="section-heading"><span class="section-index" aria-hidden="true">02</span><h2 id="prompt-title">提示词</h2><button type="button" class="flat end" id="clear">清空</button></div>
-          <div class="reverse-box" id="reverse-box" hidden>
-            <div class="line"><label for="instruction">想改哪些地方？ <span class="hint">选填</span></label><span class="chip">Qwen3-VL</span></div>
-            <input id="instruction" type="text" maxlength="1500" placeholder="例如：保留构图，把所有红色换成粉色">
-            <div class="reverse-actions"><p class="hint" id="reverse-hint">成功后填入下方，可编辑；不会自动生图。</p><button id="reverse" type="button" aria-describedby="reverse-hint" disabled>反推提示词</button></div>
+      <div class="run-strip">
+        <div class="run-meta-bar">
+          <div id="feedback" role="status">连接本机服务后即可开始。</div>
+          <div class="run-pills">
+            <span id="run-node" class="chip" hidden></span>
+            <span id="run-meta" hidden></span>
           </div>
-          <label for="prompt" class="sr-only">画面描述</label>
-          <textarea id="prompt" maxlength="3000" required placeholder="描述主体、环境、材质、光线和画面风格…"></textarea>
-        </section>
-
-        <section class="panel form-panel" id="render-panel" aria-labelledby="render-title" tabindex="-1">
-          <div class="section-heading"><span class="section-index" aria-hidden="true">03</span><h2 id="render-title">生成设置</h2><span id="pixels" class="chip end"></span></div>
-          <div class="ratios" id="ratios" role="group" aria-label="画幅比例">
-            <button type="button" data-ratio="16:9"><b></b>16:9</button>
-            <button type="button" data-ratio="3:2"><b></b>3:2</button>
-            <button type="button" data-ratio="4:3"><b></b>4:3</button>
-            <button type="button" data-ratio="1:1"><b></b>1:1</button>
-            <button type="button" data-ratio="3:4"><b></b>3:4</button>
-            <button type="button" data-ratio="2:3"><b></b>2:3</button>
-            <button type="button" data-ratio="9:16"><b></b>9:16</button>
-          </div>
-          <label for="size" class="sr-only">分辨率</label><select id="size"></select>
-          <div class="pair">
-            <label for="steps">采样步数</label>
-            <label for="seed">随机种子</label>
-            <input id="steps" type="number" min="1" max="20" value="9" required>
-            <div class="seed"><input id="seed" type="number" min="0" max="4294967295" placeholder="随机"><button type="button" id="random" aria-label="随机填入种子" title="随机填入种子">⚄</button></div>
-          </div>
-          <div class="lora" id="lora-options">
-            <label for="lora">画面风格 <span class="hint">LoRA</span></label>
-            <select id="lora"><option value="">原始模型（不使用 LoRA）</option></select>
-            <div class="range-field" id="lora-strength" hidden>
-              <label for="lora-scale">风格强度</label><output id="lora-scale-value" for="lora-scale">0.60</output>
-              <input id="lora-scale" type="range" min="0.05" max="1.5" step="0.05" value="0.6">
-            </div>
-            <p class="hint" id="lora-hint" hidden></p>
-          </div>
-          <p class="hint" id="canny-lora-note" hidden>Canny 不使用 LoRA；切回文生图或普通图生图会恢复已选风格。 <a href="#result-panel" id="inspect-size" hidden>查看轮廓</a></p>
-        </section>
-        <section class="panel form-panel" id="review-panel" aria-labelledby="review-title" tabindex="-1">
-          <div class="section-heading"><span class="section-index" aria-hidden="true">04</span><h2 id="review-title">成图复核</h2><span class="chip end">可选</span></div>
-          <label class="review-option"><input id="review" type="checkbox" aria-describedby="review-hint">生成后视觉复核</label>
-          <p class="hint" id="review-hint">按最终画面描述检查成图，不会自动补画。</p>
-        </section>
-      </fieldset>
-    </form>
+        </div>
+        <progress id="progress" aria-label="实际采样步数" hidden></progress>
+        <div class="run-actions">
+          <button class="primary" id="create" type="submit" form="controls" aria-describedby="feedback" disabled><span id="create-label">生成图片</span><kbd class="shortcut-hint" id="create-shortcut" aria-hidden="true"></kbd></button>
+          <button id="cancel" class="danger" type="button" hidden>取消任务</button>
+        </div>
+      </div>
+    </aside>
 
     <section class="panel preview" id="result-panel" aria-labelledby="result-title" tabindex="-1">
-      <div class="section-heading"><span class="section-index" aria-hidden="true">05</span><h2 id="result-title">预览画布</h2>
-        <div class="tools end" id="image-tools" hidden><button type="button" class="flat" id="zoom">放大</button><a id="download" download>下载原图</a></div>
-      </div>
-      <div class="view-switch" id="view-switch" role="group" aria-label="预览视图" hidden>
-        <button type="button" data-view="result" aria-controls="canvas" aria-pressed="true">成图</button>
-        <button type="button" data-view="original" aria-controls="canvas" aria-pressed="false">原图</button>
-        <button type="button" data-view="edges" aria-controls="canvas" aria-pressed="false" hidden>轮廓</button>
-        <button type="button" data-view="overlay" aria-controls="canvas" aria-pressed="false" hidden>叠加</button>
+      <div class="section-heading preview-header">
+        <span class="section-index" aria-hidden="true">05</span>
+        <h2 id="result-title">预览画布</h2>
+        <div class="view-switch" id="view-switch" role="group" aria-label="预览视图" hidden>
+          <button type="button" data-view="result" aria-controls="canvas" aria-pressed="true">成图</button>
+          <button type="button" data-view="original" aria-controls="canvas" aria-pressed="false">原图</button>
+          <button type="button" data-view="edges" aria-controls="canvas" aria-pressed="false" hidden>轮廓</button>
+          <button type="button" data-view="overlay" aria-controls="canvas" aria-pressed="false" hidden>叠加</button>
+        </div>
+        <div class="tools end" id="image-tools" hidden>
+          <button type="button" class="flat" id="zoom">放大</button>
+          <a id="download" download>下载原图</a>
+        </div>
       </div>
       <div class="canvas" id="canvas" data-view="result">
-        <div class="empty" id="empty"><span class="focus-mark" aria-hidden="true"><i></i></span><strong id="empty-title">这里会显示成图</strong><span id="empty-detail">生成新图，或从下方图库选择一张。</span></div>
+        <div class="empty" id="empty"><span class="focus-mark" aria-hidden="true"><i></i></span><strong id="empty-title">这里会显示本次成图</strong><span id="empty-detail">生成新图后会显示在这里；点击右侧图库可弹窗查看历史图片。</span></div>
         <button type="button" class="picture" id="result-picture" hidden aria-label="放大成图"><img id="hero" alt="生成图片预览"></button>
         <img class="reference-frame" id="reference-frame" decoding="async" alt="原始参考图">
         <img class="reference-frame" id="crop-frame" decoding="async" alt="带青色轮廓线的裁切参考图">
@@ -142,22 +189,69 @@
         <button type="button" class="flat" id="retry-preview" hidden>重试</button>
       </div>
       <div class="metadata" id="metadata" hidden>
-        <div><strong id="caption"></strong><div class="hint" id="info"></div></div>
-        <button type="button" id="reuse" hidden>复用参数</button>
+        <div>
+          <strong id="caption"></strong>
+          <div class="hint" id="info"></div>
+        </div>
+        <div class="metadata-actions">
+          <button type="button" id="use-as-source">设为参考图</button>
+          <button type="button" id="reuse" hidden>复用参数</button>
+        </div>
         <details id="vision-report" hidden><summary></summary><div></div></details>
       </div>
     </section>
-  </div>
 
-  <section class="panel library" id="library" aria-labelledby="history-title" tabindex="-1">
-    <div class="section-heading"><h2 id="history-title">图库</h2><span class="hint" id="history-size"></span><button type="button" class="flat end" id="select-history" aria-controls="gallery" aria-pressed="false" disabled>选择图片</button></div>
-    <div class="history-actions" id="history-actions" hidden><button type="button" id="select-all">全选</button><button type="button" class="danger" id="clear-history" disabled>删除 (0)</button></div>
-    <p class="hint" id="history-status" role="status"></p>
-    <p class="hint" id="history-empty">正在载入图库…</p>
-    <div id="gallery" role="group" aria-label="历史图片"></div>
-  </section>
+    <section class="panel library" id="library" aria-labelledby="history-title" tabindex="-1">
+      <div class="section-heading library-header">
+        <h2 id="history-title">图库</h2>
+        <span class="hint" id="history-size"></span>
+        <div class="library-header-actions end">
+          <button type="button" class="flat" id="toggle-library" aria-pressed="false" title="展开或收起图库网格">展开</button>
+          <button type="button" class="flat" id="select-history" aria-controls="gallery" aria-pressed="false" disabled>选择</button>
+        </div>
+      </div>
+      <div class="history-actions" id="history-actions" hidden>
+        <button type="button" id="select-all">全选</button>
+        <button type="button" class="danger" id="clear-history" disabled>删除 (0)</button>
+      </div>
+      <p class="hint" id="history-status" role="status"></p>
+      <p class="hint" id="history-empty">正在载入图库…</p>
+      <div id="gallery" role="group" aria-label="历史图片"></div>
+    </section>
+  </div>
 </main>
+
 <dialog id="lightbox" aria-label="原图"><button type="button" id="close" aria-label="关闭原图">×</button><img alt="生成的原图"></dialog>
+<dialog id="gallery-modal" aria-labelledby="modal-caption">
+  <div class="gallery-modal-shell">
+    <header class="gallery-modal-head">
+      <div class="gallery-modal-title">
+        <strong id="modal-caption"></strong>
+        <span class="chip" id="modal-index"></span>
+      </div>
+      <div class="gallery-modal-nav">
+        <button type="button" class="flat" id="modal-prev" aria-label="上一张" title="上一张 (←)">‹ 上一张</button>
+        <button type="button" class="flat" id="modal-next" aria-label="下一张" title="下一张 (→)">下一张 ›</button>
+        <button type="button" class="modal-close" id="modal-close" aria-label="关闭图库预览">×</button>
+      </div>
+    </header>
+    <div class="gallery-modal-stage">
+      <img id="modal-image" alt="图库原图预览">
+    </div>
+    <footer class="gallery-modal-foot">
+      <div class="gallery-modal-meta">
+        <div class="hint" id="modal-info"></div>
+        <p class="modal-prompt" id="modal-prompt" hidden></p>
+      </div>
+      <div class="gallery-modal-actions">
+        <button type="button" id="modal-use-as-source">设为参考图</button>
+        <button type="button" id="modal-reuse" hidden>复用参数</button>
+        <a id="modal-download" download>下载原图</a>
+      </div>
+      <details id="modal-vision-report" hidden><summary></summary><div></div></details>
+    </footer>
+  </div>
+</dialog>
 <dialog id="confirm-clear" aria-labelledby="clear-title" aria-describedby="clear-detail">
   <h2 id="clear-title">删除选中的 <span id="history-count"></span> 张图片？</h2>
   <p id="clear-detail">原图、缩略图和生成参数将一起移到 Mac 废纸篓。</p>

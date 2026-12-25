@@ -1,16 +1,24 @@
 import {
   MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
-  renderMode, renderBlock, generationPayload, outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes
-} from './workflow.mjs?v=4'
+  renderMode, renderBlock, renderPreviewView, generationPayload, outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes
+} from './workflow.mjs?v=6'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
+const isMac = /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent)
+const isWorkbench = () => matchMedia('(min-width: 1025px) and (min-height: 640px)').matches
+const workspace = el('#workspace')
+const controlsBody = el('#controls-body')
 const form = el('#controls')
 const fields = el('#draft-fields')
 const promptField = el('#prompt')
 const instructionField = el('#instruction')
 const sourceField = el('#source-image')
 const sourcePreview = el('#source-preview')
+const sourceDropzone = el('#source-dropzone')
+const uploadLabel = el('#upload-label')
+const referencePanel = el('#reference-panel')
+const resultPanel = el('#result-panel')
 const sizeField = el('#size')
 const stepsField = el('#steps')
 const seedField = el('#seed')
@@ -19,13 +27,24 @@ const loraScale = el('#lora-scale')
 const loraHint = el('#lora-hint')
 const reviewField = el('#review')
 const createButton = el('#create')
+const createLabel = el('#create-label')
 const reverseButton = el('#reverse')
 const cancelButton = el('#cancel')
+const useAsSourceButton = el('#use-as-source')
+const toggleLibraryButton = el('#toggle-library')
 const feedback = el('#feedback')
 const progress = el('#progress')
 const gallery = el('#gallery')
 const clearDialog = el('#confirm-clear')
 const lightbox = el('#lightbox')
+const galleryModal = el('#gallery-modal')
+const modalImage = el('#modal-image')
+const modalPrevButton = el('#modal-prev')
+const modalNextButton = el('#modal-next')
+const modalCloseButton = el('#modal-close')
+const modalUseAsSourceButton = el('#modal-use-as-source')
+const modalReuseButton = el('#modal-reuse')
+const modalDownload = el('#modal-download')
 const canvas = el('#canvas')
 const referenceFrame = el('#reference-frame')
 const cropFrame = el('#crop-frame')
@@ -53,6 +72,15 @@ const loraGroups = [
   ['人像与影视', ['aw-portrait', 'ob-portrait', 'cg-portrait', 'dark-gothic', 'gothic-lines']],
   ['插画与创作', ['pixel-art', 'detail', 'character']]
 ]
+const ACCEPTED_SOURCE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const MAX_SOURCE_BYTES = 12 * 1024 * 1024
+const DEFAULT_SOURCE_HINT = '拖入或粘贴图片 · ≤ 12 MiB'
+const nodeTargets = {
+  source: ['#reference-panel', '#source-image'],
+  prompt: ['#prompt-panel', '#prompt'],
+  render: ['#render-panel', '#size'],
+  review: ['#review-panel', '#review']
+}
 
 let mode = 'text'
 let modeChosen = false
@@ -82,12 +110,45 @@ let pollSoon = false
 let clearing = false
 let historyLoaded = false
 let historyRevision
-let selected
+let canvasResult
+let modalRecord
+let modalOpener
+let modalActionFocus = false
 let marked
 let wantedResult
 let currentThumb
+let libraryExpanded = false
+let targetTimer
 const historyButtons = new Map()
 const historyRecords = new Map()
+
+function initShortcuts() {
+  text(el('#create-shortcut'), isMac ? '⌘↵' : 'Ctrl+↵')
+  createButton.setAttribute('aria-keyshortcuts', isMac ? 'Meta+Enter' : 'Control+Enter')
+  const reverseKey = isMac ? '⌘↵' : 'Ctrl+↵'
+  instructionField.placeholder = `想改哪些地方？（选填，${reverseKey} 反推）`
+  reverseButton.setAttribute('aria-keyshortcuts', isMac ? 'Meta+Enter' : 'Control+Enter')
+}
+
+function setLibraryExpanded(next) {
+  libraryExpanded = Boolean(next)
+  workspace.classList.toggle('is-library-expanded', libraryExpanded)
+  toggleLibraryButton.setAttribute('aria-pressed', String(libraryExpanded))
+  text(toggleLibraryButton, libraryExpanded ? '收起' : '展开')
+}
+
+function focusSection(sectionSelector, controlSelector) {
+  const section = el(sectionSelector)
+  if (!section) return
+  section.scrollIntoView({ block: 'nearest', behavior: 'auto' })
+  for (const prev of document.querySelectorAll('.form-section.is-targeted')) prev.classList.remove('is-targeted')
+  section.classList.add('is-targeted')
+  clearTimeout(targetTimer)
+  targetTimer = setTimeout(() => section.classList.remove('is-targeted'), 850)
+  const control = controlSelector ? el(controlSelector) : undefined
+  if (control && !control.disabled && !fields.disabled) control.focus({ preventScroll: true })
+  else section.focus({ preventScroll: true })
+}
 
 function formatElapsed(seconds) {
   const total = Math.max(0, Math.floor(seconds))
@@ -180,7 +241,8 @@ function syncLoras(value) {
   if (selectedLora && !loras.some(item => item.id === selectedLora)) options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
   loraField.replaceChildren(...options)
   loraField.value = selectedLora
-  if (selected) show(selected)
+  if (canvasResult) showCanvasResult(canvasResult)
+  if (galleryModal.open && modalRecord) renderGalleryModal(modalRecord)
 }
 function chooseRatio(ratio, value) {
   const presets = sizes[ratio]
@@ -190,7 +252,7 @@ function chooseRatio(ratio, value) {
   const keepTier = tier !== '2k' || previous === ratio || sameWideTiers
   const options = presets.map(([key, w, h]) => {
     const label = sizeLabels[Math.max(w, h) === 1024 ? '1k' : key]
-    const option = new Option(label + '　' + w + ' × ' + h, w + 'x' + h)
+    const option = new Option(label + ' ' + w + '×' + h, w + 'x' + h)
     option.dataset.tier = key
     return option
   })
@@ -216,6 +278,16 @@ function setMode(next) {
   mode = next
   for (const input of modes) input.checked = input.value === mode
 }
+function setSourcePreview() {
+  const has = Boolean(sourceData)
+  sourcePreview.hidden = !has
+  sourceDropzone.classList.toggle('has-source', has)
+  text(uploadLabel, has ? '更换参考图' : '选择参考图')
+  for (const image of [sourcePreview, referenceFrame]) {
+    if (has) image.src = sourceData
+    else image.removeAttribute('src')
+  }
+}
 function clearSourceInput() {
   sourceRevision++
   sourceData = undefined
@@ -223,14 +295,7 @@ function clearSourceInput() {
   reversed = false
   sourceField.value = ''
   setSourcePreview()
-  text(el('#source-name'), 'PNG、JPEG、WebP · 最大 12 MiB')
-}
-function setSourcePreview() {
-  sourcePreview.hidden = !sourceData
-  for (const image of [sourcePreview, referenceFrame]) {
-    if (sourceData) image.src = sourceData
-    else image.removeAttribute('src')
-  }
+  text(el('#source-name'), DEFAULT_SOURCE_HINT)
 }
 function restore(record) {
   clearSourceInput()
@@ -245,7 +310,7 @@ function restore(record) {
   if (ratio) chooseRatio(ratio, value)
   else {
     chooseRatio('3:4', '768x1024')
-    sizeField.add(new Option('自定义　' + value, value, true, true))
+    sizeField.add(new Option('自定义 ' + record.width + '×' + record.height, value, true, true))
     ratios.forEach(button => button.setAttribute('aria-pressed', 'false'))
     updateSize()
   }
@@ -263,23 +328,37 @@ function restore(record) {
     else if (record.lora) messages.push('原风格已移除，已改用原始模型。')
   }
   editDraft(messages.join(' ') || '已复用生成参数。')
-  promptField.focus()
+  if (restoredMode !== 'text') focusSection('#reference-panel', '#source-image')
+  else focusSection('#prompt-panel', '#prompt')
 }
 
-function show(record, openReport = false) {
-  const same = selected?.id === record?.id
-  selected = record
+function formatRecordMeta(record) {
+  const renderKind = renderMode(record)
+  const strength = renderKind === 'canny' ? '轮廓 ' + (record.control_strength ?? 0.85) :
+    renderKind === 'edit' ? '保留度 ' + (record.image_strength ?? 0.75) : ''
+  return [renderKind && MODE_LABELS[renderKind], strength, record.steps + ' 步',
+    '种子 ' + (Number.isFinite(record.seed) ? record.seed : '—'), record.seconds.toFixed(1) + ' 秒',
+    loraDescription(record), isPiJob(record) ? 'Pi 调用' : ''].filter(Boolean).join(' · ')
+}
+
+function updateVisionReport(report, vision, open) {
+  report.hidden = !vision
+  report.open = Boolean(vision && open)
+  if (!vision) return
+  report.dataset.verdict = vision.verdict || ''
+  text(report.querySelector('summary'), '视觉复核 · ' + (VERDICTS[vision.verdict] || '待确认'))
+  text(report.querySelector('div'), [vision.evidence, vision.fix && '修正建议：' + vision.fix].filter(Boolean).join('\n'))
+}
+
+function showCanvasResult(record, openReport = false) {
+  const same = canvasResult?.id === record?.id
+  canvasResult = record
   const report = el('#vision-report')
   const vision = record?.vision
   const hero = el('#hero')
   const download = el('#download')
-  report.hidden = !vision
-  if (!same || !vision || openReport) report.open = Boolean(vision && openReport)
-  if (vision) {
-    report.dataset.verdict = vision.verdict || ''
-    text(report.querySelector('summary'), '视觉复核 · ' + (VERDICTS[vision.verdict] || '待确认'))
-    text(report.querySelector('div'), [vision.evidence, vision.fix && '修正建议：' + vision.fix].filter(Boolean).join('\n'))
-  }
+  if (!same || !vision || openReport) updateVisionReport(report, vision, Boolean(vision && openReport))
+  else updateVisionReport(report, vision, report.open)
   if (!record) {
     lightbox.close()
     lightbox.querySelector('img').removeAttribute('src')
@@ -298,12 +377,7 @@ function show(record, openReport = false) {
     download.href = src
     download.download = recordModel(record) + '-' + record.id + '.png'
     text(el('#caption'), modelName(record) + ' · ' + record.width + ' × ' + record.height)
-    const renderKind = renderMode(record)
-    const strength = renderKind === 'canny' ? '轮廓 ' + (record.control_strength ?? 0.85) :
-      renderKind === 'edit' ? '保留度 ' + (record.image_strength ?? 0.75) : ''
-    text(el('#info'), [renderKind && MODE_LABELS[renderKind], strength, record.steps + ' 步',
-      '种子 ' + (Number.isFinite(record.seed) ? record.seed : '—'), record.seconds.toFixed(1) + ' 秒',
-      loraDescription(record), isPiJob(record) ? 'Pi 调用' : ''].filter(Boolean).join(' · '))
+    text(el('#info'), formatRecordMeta(record))
   }
   const nextThumb = historyButtons.get(record?.id)
   if (nextThumb !== currentThumb) {
@@ -313,6 +387,67 @@ function show(record, openReport = false) {
   }
   if (openReport) view = 'result'
   paintPreview()
+  updateControls()
+}
+
+function renderGalleryModal(record) {
+  modalRecord = record
+  const ids = [...historyRecords.keys()]
+  const index = ids.indexOf(record.id)
+  const src = '/images/' + record.id + '/image.png'
+  if (modalImage.getAttribute('src') !== src) modalImage.src = src
+  modalImage.alt = modelName(record) + ' 历史图片'
+  text(el('#modal-caption'), modelName(record) + ' · ' + record.width + ' × ' + record.height)
+  text(el('#modal-index'), ids.length ? `${index + 1} / ${ids.length}` : '')
+  text(el('#modal-info'), formatRecordMeta(record))
+  const promptEl = el('#modal-prompt')
+  const promptText = typeof record.prompt === 'string' ? record.prompt.trim() : ''
+  promptEl.hidden = !promptText
+  text(promptEl, promptText)
+  modalReuseButton.hidden = recordModel(record) !== 'z-image-turbo'
+  modalDownload.href = src
+  modalDownload.download = recordModel(record) + '-' + record.id + '.png'
+  updateVisionReport(el('#modal-vision-report'), record.vision, false)
+  modalPrevButton.disabled = index <= 0
+  modalNextButton.disabled = index < 0 || index >= ids.length - 1
+  updateControls()
+}
+
+function openGalleryModal(record) {
+  if (!record) return
+  if (!galleryModal.open) modalOpener = document.activeElement
+  modalActionFocus = false
+  renderGalleryModal(record)
+  if (!galleryModal.open) galleryModal.showModal()
+}
+
+function closeGalleryModal({ preserveFocus = false } = {}) {
+  modalActionFocus = preserveFocus
+  if (galleryModal.open) galleryModal.close()
+  else cleanupGalleryModal()
+}
+
+function cleanupGalleryModal() {
+  modalRecord = undefined
+  modalImage.removeAttribute('src')
+  modalDownload.removeAttribute('href')
+  const shouldRestore = !modalActionFocus && modalOpener?.isConnected
+  const opener = modalOpener
+  modalOpener = undefined
+  modalActionFocus = false
+  updateControls()
+  if (shouldRestore) opener.focus({ preventScroll: true })
+}
+
+function stepGalleryModal(delta) {
+  if (!galleryModal.open || !modalRecord) return
+  const ids = [...historyRecords.keys()]
+  const index = ids.indexOf(modalRecord.id)
+  const nextIndex = index + delta
+  if (index < 0 || nextIndex < 0 || nextIndex >= ids.length) return
+  const nextId = ids[nextIndex]
+  renderGalleryModal(historyRecords.get(nextId))
+  historyButtons.get(nextId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
 }
 
 async function api(path, body, timeout = 7000) {
@@ -357,11 +492,11 @@ function paintPreview() {
   if (canvas.dataset.view !== frame) canvas.dataset.view = frame
   canvas.toggleAttribute('data-outline-ready', Boolean(outline?.ready))
   canvas.classList.toggle('is-scanning', Boolean(pending && view !== 'original' && !result))
-  canvas.classList.toggle('is-rendering', result && rendering)
-  el('#result-picture').hidden = el('#image-tools').hidden = el('#metadata').hidden = !result || !selected
-  el('#empty').hidden = result ? Boolean(selected) : frame !== 'edges' || Boolean(outline?.ready)
-  text(el('#empty-title'), !result ? (pending ? '正在提取轮廓' : '暂无轮廓图') : rendering ? '正在准备成图' : '这里会显示成图')
-  text(el('#empty-detail'), !result ? '也可以切回原图查看参考。' : rendering ? '可在上方查看当前步骤。' : '生成新图，或从图库选择一张。')
+  canvas.classList.toggle('is-rendering', rendering)
+  el('#result-picture').hidden = el('#image-tools').hidden = el('#metadata').hidden = !result || !canvasResult
+  el('#empty').hidden = result ? Boolean(canvasResult) : frame !== 'edges' || Boolean(outline?.ready)
+  text(el('#empty-title'), !result ? (pending ? '正在提取轮廓' : '暂无轮廓图') : rendering ? '正在生成成图' : '这里会显示本次成图')
+  text(el('#empty-detail'), !result ? '也可以切回原图查看参考。' : rendering ? '可在左侧或顶部查看当前采样进度。' : '生成新图后会显示在这里；点击右侧图库可弹窗查看历史图片。')
 
   let note = '未裁切的原始参考图。'
   if (canny) {
@@ -429,7 +564,8 @@ function updateSelection(updateTiles = false) {
   const selection = el('#select-history')
   selection.disabled = clearing || !size
   selection.setAttribute('aria-pressed', String(Boolean(marked)))
-  text(selection, marked ? '退出选择' : '选择图片')
+  text(selection, marked ? '退出' : '选择')
+  selection.setAttribute('aria-label', marked ? '退出选择图片' : '选择图片')
   el('#history-actions').hidden = !marked
   el('#select-all').disabled = clearing
   text(el('#select-all'), size && count === size ? '取消全选' : '全选')
@@ -470,15 +606,14 @@ function historyButton(record, fresh) {
     tag.textContent = fromPi ? 'Pi' : 'Canny'
     button.append(tag)
   }
-  button.onclick = event => {
+  button.onclick = () => {
     if (marked) {
       if (marked.has(record.id)) marked.delete(record.id)
       else marked.add(record.id)
       updateSelection(true)
       return
     }
-    show(historyRecords.get(record.id))
-    revealPreview(event, 'result')
+    openGalleryModal(historyRecords.get(record.id))
   }
   return button
 }
@@ -511,8 +646,19 @@ async function refreshHistory(expected = revision) {
     if (gallery.children[index] !== button) gallery.insertBefore(button, gallery.children[index] || null)
   })
   const result = wantedResult && historyRecords.get(wantedResult)
-  const record = result || historyRecords.get(selected?.id) || records.find(item => !item.realism) || records[0]
-  show(record, Boolean(result))
+  if (result) {
+    showCanvasResult(result, true)
+  } else if (canvasResult) {
+    const updatedCanvas = historyRecords.get(canvasResult.id)
+    showCanvasResult(updatedCanvas, false)
+  } else {
+    paintPreview()
+  }
+  if (galleryModal.open && modalRecord) {
+    const updatedModal = historyRecords.get(modalRecord.id)
+    if (updatedModal) renderGalleryModal(updatedModal)
+    else closeGalleryModal()
+  }
   // Terminal render IDs are only published after the history folder is ready.
   // If another client has already removed it, don't keep forcing refreshes.
   wantedResult = undefined
@@ -543,15 +689,19 @@ function updateControls() {
   if (fields.disabled !== blocked) fields.disabled = blocked
   createButton.hidden = active
   createButton.disabled = Boolean(blockReason())
-  el('#reuse').disabled = blocked || sourceLoading
+  el('#reuse').disabled = blocked || sourceLoading || !canvasResult
+  useAsSourceButton.disabled = blocked || sourceLoading || !canvasResult
+  modalReuseButton.disabled = blocked || sourceLoading || !modalRecord
+  modalUseAsSourceButton.disabled = blocked || sourceLoading || !modalRecord
   el('#clear-source').hidden = !sourceData && !sourceLoading
   el('#image-settings').hidden = mode !== 'edit'
   el('#canny-settings').hidden = mode !== 'canny'
   el('#reverse-box').hidden = !sourceData
+  el('#reverse-badge').hidden = !sourceData
   reverseButton.disabled = !online || blocked || sourceLoading || !sourceData || !capabilities.vision
   text(el('#reverse-hint'), capabilities.vision ? '反推成功后替换下方草稿，可编辑；不会自动生图。' : '本地 Qwen3-VL 不可用，可直接手写提示词。')
   reviewField.disabled = !capabilities.vision && !reviewField.checked
-  text(el('#review-hint'), capabilities.vision ? '按最终画面描述检查成图，不会自动补画。' : '本地 Qwen3-VL 不可用；仍可不复核直接生图。')
+  text(el('#review-hint'), capabilities.vision ? '按描述检查，不补画' : 'Qwen3-VL 不可用，可直接生图')
   const modeHelp = {
     text: sourceData ? '只使用提示词；参考图可用于反推，不会送去生图。' : '只使用提示词，不需要参考图。',
     edit: '以原图像素为起点，适合保留原貌或细节。',
@@ -560,7 +710,7 @@ function updateControls() {
   text(el('#mode-hint'), (online && ((mode === 'canny' && !capabilities.controlnet_canny) ||
     (mode === 'edit' && !capabilities.image_to_image))) ? renderBlock(mode, sourceData, capabilities) : modeHelp[mode])
   const label = { text: '生成图片', edit: '生成改绘', canny: '用 Canny 生成' }
-  text(createButton, label[mode])
+  text(createLabel, label[mode])
   updateSelection()
 }
 function updateWorkflow() {
@@ -574,6 +724,8 @@ function updateWorkflow() {
     if (item.dataset.state !== state) item.dataset.state = state
     text(status, title)
     text(icon, nodeIcons[state] || number)
+    const tip = `${number} ${label}：${title}`
+    if (link.title !== tip) link.title = tip
     if (state === 'running') {
       activeNode = number + ' / ' + label
       if (link.getAttribute('aria-current') !== 'step') link.setAttribute('aria-current', 'step')
@@ -652,7 +804,7 @@ function applyJob(target, job) {
   }
   updateUI()
   if (wasActive && !active && (fromCancel || (target.restoreFocus && document.activeElement === document.body))) {
-    if (target.kind === 'reverse' && job.state === 'done') promptField.focus()
+    if (target.kind === 'reverse' && job.state === 'done') focusSection('#prompt-panel', '#prompt')
     else (target.kind === 'reverse' ? reverseButton : createButton).focus({ preventScroll: true })
   }
 }
@@ -764,7 +916,11 @@ async function submit(kind, payload, button) {
   }
   owner.phase = jobPhase(owner.job, kind)
   run = owner
-  if (kind === 'render') view = 'result'
+  if (kind === 'render') {
+    if (galleryModal.open) closeGalleryModal({ preserveFocus: true })
+    if (libraryExpanded) setLibraryExpanded(false)
+    view = renderPreviewView(mode, Boolean(sourceData), capabilities)
+  }
   notice = ''
   revision++
   updateUI()
@@ -818,13 +974,81 @@ async function cancelJob(target, recovery = false) {
   }
 }
 
+async function loadSourceFile(file, displayName = file?.name || '参考图', { switchFromText = false, noticeText = '' } = {}) {
+  const mine = ++sourceRevision
+  reversed = false
+  sourceData = undefined
+  sourceLoading = false
+  setSourcePreview()
+  if (!file || !ACCEPTED_SOURCE_TYPES.has(file.type) || !file.size || file.size > MAX_SOURCE_BYTES) {
+    sourceField.value = ''
+    text(el('#source-name'), file ? '请选择 12 MiB 内的 PNG、JPEG 或 WebP。' : DEFAULT_SOURCE_HINT)
+    if (!modeChosen) setMode('text')
+    editDraft()
+    return
+  }
+  sourceLoading = true
+  text(el('#source-name'), '正在读取 ' + displayName)
+  editDraft()
+  try {
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(reader.result)
+      reader.onerror = reader.onabort = () => reject(new Error('无法读取参考图，请重新选择。'))
+      reader.readAsDataURL(file)
+    })
+    if (mine !== sourceRevision) return
+    sourceData = data
+    setSourcePreview()
+    text(el('#source-name'), displayName)
+    if (!modeChosen || (switchFromText && mode === 'text')) {
+      setMode(capabilities.controlnet_canny ? 'canny' : 'edit')
+    }
+    view = mode === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
+    notice = noticeText
+  } catch (error) {
+    if (mine !== sourceRevision) return
+    sourceField.value = ''
+    text(el('#source-name'), errorText(error))
+    if (!modeChosen) setMode('text')
+  } finally {
+    if (mine === sourceRevision) {
+      sourceLoading = false
+      updateUI()
+    }
+  }
+}
+
+async function useRecordAsSource(record) {
+  if (!record || fields.disabled || sourceLoading) return
+  const mine = ++sourceRevision
+  sourceLoading = true
+  notice = ''
+  text(el('#source-name'), '正在载入成图 ' + record.id + '…')
+  updateUI()
+  try {
+    const response = await fetch('/images/' + record.id + '/image.png', { redirect: 'error', signal: AbortSignal.timeout(15000) })
+    if (!response.ok) throw new Error('未能读取当前成图。')
+    const blob = await response.blob()
+    if (mine !== sourceRevision) return
+    if (!blob.size || blob.size > MAX_SOURCE_BYTES) throw new Error('当前成图超过 12 MiB，无法作为参考图。')
+    const file = ACCEPTED_SOURCE_TYPES.has(blob.type) ? blob : new Blob([blob], { type: 'image/png' })
+    await loadSourceFile(file, record.id + '.png', { switchFromText: true, noticeText: '已将所选图片设为参考图。' })
+  } catch (error) {
+    if (mine !== sourceRevision) return
+    sourceLoading = false
+    text(el('#source-name'), sourceData ? '参考图未变更' : DEFAULT_SOURCE_HINT)
+    editDraft(errorText(error))
+  }
+}
+
 form.onsubmit = event => {
   event.preventDefault()
   if (blockReason()) return
   if (!promptField.value.trim()) {
     const error = '请先输入画面描述，或从参考图反推。'
     editDraft(error)
-    promptField.focus()
+    focusSection('#prompt-panel', '#prompt')
     return
   }
   const [width, height] = sizeField.value.split('x').map(Number)
@@ -840,54 +1064,42 @@ reverseButton.onclick = () => {
   if (!reverseButton.disabled) void submit('reverse', reversePayload(sourceData, instructionField.value), reverseButton)
 }
 cancelButton.onclick = () => { void cancelJob(run) }
+useAsSourceButton.onclick = () => { void useRecordAsSource(canvasResult) }
+modalUseAsSourceButton.onclick = () => {
+  const record = modalRecord
+  if (!record || modalUseAsSourceButton.disabled) return
+  closeGalleryModal({ preserveFocus: true })
+  if (libraryExpanded) setLibraryExpanded(false)
+  void useRecordAsSource(record)
+}
+modalReuseButton.onclick = () => {
+  const record = modalRecord
+  if (!record || modalReuseButton.disabled) return
+  closeGalleryModal({ preserveFocus: true })
+  if (libraryExpanded) setLibraryExpanded(false)
+  restore(record)
+}
+modalPrevButton.onclick = () => stepGalleryModal(-1)
+modalNextButton.onclick = () => stepGalleryModal(1)
+modalCloseButton.onclick = () => closeGalleryModal()
+galleryModal.onclick = event => { if (event.target === galleryModal) closeGalleryModal() }
+galleryModal.addEventListener('close', cleanupGalleryModal)
 
-sourceField.onchange = async event => {
-  const mine = ++sourceRevision
+sourceField.onchange = event => {
   const file = event.target.files?.[0]
-  reversed = false
-  sourceData = undefined
-  sourceLoading = false
-  setSourcePreview()
-  if (!file || !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || !file.size || file.size > 12 * 1024 * 1024) {
-    sourceField.value = ''
-    text(el('#source-name'), file ? '请选择 12 MiB 内的 PNG、JPEG 或 WebP。' : 'PNG、JPEG、WebP · 最大 12 MiB')
+  if (!file) {
+    clearSourceInput()
     if (!modeChosen) setMode('text')
     editDraft()
     return
   }
-  sourceLoading = true
-  text(el('#source-name'), '正在读取 ' + file.name)
-  editDraft()
-  try {
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(reader.result)
-      reader.onerror = reader.onabort = () => reject(new Error('无法读取参考图，请重新选择。'))
-      reader.readAsDataURL(file)
-    })
-    if (mine !== sourceRevision) return
-    sourceData = data
-    setSourcePreview()
-    text(el('#source-name'), file.name)
-    if (!modeChosen) setMode(capabilities.controlnet_canny ? 'canny' : 'edit')
-    view = mode === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
-  } catch (error) {
-    if (mine !== sourceRevision) return
-    sourceField.value = ''
-    text(el('#source-name'), errorText(error))
-    if (!modeChosen) setMode('text')
-  } finally {
-    if (mine === sourceRevision) {
-      sourceLoading = false
-      updateUI()
-    }
-  }
+  void loadSourceFile(file, file.name)
 }
 el('#clear-source').onclick = () => {
   clearSourceInput()
   if (!modeChosen) setMode('text')
   editDraft()
-  sourceField.focus()
+  sourceField.focus({ preventScroll: true })
 }
 function chooseMode(next) {
   if (next !== mode && sourceData) view = next === 'text' ? 'result' : next === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
@@ -913,25 +1125,36 @@ loraScale.oninput = () => {
 }
 promptField.oninput = () => { reversed = false; editDraft() }
 instructionField.oninput = () => editDraft()
-instructionField.onkeydown = event => { if (event.key === 'Enter' && !event.isComposing) event.preventDefault() }
+instructionField.onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) {
+    event.preventDefault()
+    if ((event.metaKey || event.ctrlKey) && !reverseButton.disabled) reverseButton.click()
+  }
+}
+form.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.isComposing || event.keyCode === 229) return
+  if (event.target === instructionField) return
+  event.preventDefault()
+  if (!createButton.hidden && !createButton.disabled) form.requestSubmit()
+})
 reviewField.onchange = () => editDraft()
 stepsField.oninput = seedField.oninput = () => editDraft()
-el('#clear').onclick = () => { promptField.value = ''; reversed = false; editDraft(); promptField.focus() }
+el('#clear').onclick = () => { promptField.value = ''; reversed = false; editDraft(); promptField.focus({ preventScroll: true }) }
 el('#random').onclick = () => { seedField.value = crypto.getRandomValues(new Uint32Array(1))[0]; editDraft() }
-el('#reuse').onclick = () => { if (selected && !el('#reuse').disabled) restore(selected) }
+el('#reuse').onclick = () => { if (canvasResult && !el('#reuse').disabled) restore(canvasResult) }
 for (const button of ratios) button.onclick = () => { chooseRatio(button.dataset.ratio); editDraft() }
 sizeField.onchange = () => { updateSize(); editDraft() }
 
-function revealPreview(event, next) {
-  event.preventDefault()
+function revealPreview(event, next, { keepFocus = false } = {}) {
+  event?.preventDefault()
+  if (libraryExpanded) setLibraryExpanded(false)
   view = next
   paintPreview()
-  const panel = el('#result-panel')
-  panel.focus({ preventScroll: true })
-  // Don't jump the document to a sticky desktop canvas that's already visible.
-  const top = Math.max(0, el('.run-strip').getBoundingClientRect().bottom)
-  const y = panel.getBoundingClientRect().top
-  if (y < top || y > innerHeight - 160) panel.scrollIntoView({ block: 'start' })
+  const top = Math.max(0, el('.topbar')?.getBoundingClientRect().bottom || 0)
+  const rect = resultPanel.getBoundingClientRect()
+  const visible = rect.top >= top - 4 && rect.bottom <= innerHeight + 4
+  if (!visible) resultPanel.scrollIntoView({ block: 'start' })
+  if (!keepFocus || !visible) resultPanel.focus({ preventScroll: true })
 }
 for (const button of viewButtons) button.onclick = () => {
   view = button.dataset.view
@@ -940,12 +1163,95 @@ for (const button of viewButtons) button.onclick = () => {
 el('#inspect-source').onclick = event => revealPreview(event, mode === 'canny' && capabilities.canny_preview ? 'overlay' : 'original')
 el('#inspect-size').onclick = event => revealPreview(event, capabilities.canny_preview ? 'edges' : 'original')
 el('[data-node="result"] a').onclick = event => revealPreview(event, 'result')
+for (const [key, [sectionSelector, controlSelector]] of Object.entries(nodeTargets)) {
+  const link = el(`[data-node="${key}"] a`)
+  if (!link) continue
+  link.onclick = event => {
+    event.preventDefault()
+    focusSection(sectionSelector, controlSelector)
+  }
+}
+el('.brand').onclick = event => {
+  if (!isWorkbench()) return
+  event.preventDefault()
+  if (libraryExpanded) setLibraryExpanded(false)
+  controlsBody.scrollTop = 0
+}
+toggleLibraryButton.onclick = () => setLibraryExpanded(!libraryExpanded)
 el('#retry-preview').onclick = () => {
   if (!outline) return
   delete outline.error
   syncPreview()
   viewButtons.find(button => button.dataset.view === view)?.focus({ preventScroll: true })
 }
+
+// Drag-and-drop reference images onto the reference section or preview canvas
+function hasFiles(dataTransfer) {
+  return Boolean(dataTransfer && Array.from(dataTransfer.types || []).includes('Files'))
+}
+window.addEventListener('dragover', event => { if (hasFiles(event.dataTransfer)) event.preventDefault() })
+window.addEventListener('drop', event => { if (hasFiles(event.dataTransfer)) event.preventDefault() })
+for (const zone of [referencePanel, resultPanel]) {
+  let depth = 0
+  zone.addEventListener('dragenter', event => {
+    if (!hasFiles(event.dataTransfer) || fields.disabled || sourceLoading) return
+    event.preventDefault()
+    depth++
+    zone.classList.add('is-drop-target')
+  })
+  zone.addEventListener('dragover', event => {
+    if (!hasFiles(event.dataTransfer) || fields.disabled || sourceLoading) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'copy'
+  })
+  zone.addEventListener('dragleave', () => {
+    depth = Math.max(0, depth - 1)
+    if (!depth) zone.classList.remove('is-drop-target')
+  })
+  zone.addEventListener('drop', event => {
+    depth = 0
+    zone.classList.remove('is-drop-target')
+    if (!hasFiles(event.dataTransfer) || fields.disabled || sourceLoading) return
+    event.preventDefault()
+    const file = event.dataTransfer.files?.[0]
+    if (file) void loadSourceFile(file, file.name, { switchFromText: true })
+  })
+}
+
+// Paste reference image via Cmd/Ctrl+V without hijacking text paste
+document.addEventListener('paste', event => {
+  if (fields.disabled || sourceLoading || lightbox.open || clearDialog.open || galleryModal.open) return
+  const clipboard = event.clipboardData
+  if (!clipboard) return
+  const target = event.target
+  const inText = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target?.isContentEditable
+  if (inText && clipboard.getData('text/plain').trim()) return
+  const imageItem = Array.from(clipboard.items || []).find(item => item.kind === 'file' && ACCEPTED_SOURCE_TYPES.has(item.type))
+  const imageFile = imageItem?.getAsFile() || Array.from(clipboard.files || []).find(file => ACCEPTED_SOURCE_TYPES.has(file.type))
+  if (!imageFile) return
+  event.preventDefault()
+  const ext = imageFile.type === 'image/jpeg' ? 'jpg' : imageFile.type === 'image/webp' ? 'webp' : 'png'
+  void loadSourceFile(imageFile, imageFile.name || `粘贴参考图.${ext}`, { switchFromText: true })
+})
+
+// Global keyboard navigation: Escape & gallery modal ArrowLeft/ArrowRight
+document.addEventListener('keydown', event => {
+  if (lightbox.open || clearDialog.open) return
+  if (galleryModal.open) {
+    if ((event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
+    event.preventDefault()
+    stepGalleryModal(event.key === 'ArrowRight' ? 1 : -1)
+    return
+  }
+  if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    if (marked) {
+      marked = undefined
+      updateSelection(true)
+    } else if (libraryExpanded) {
+      setLibraryExpanded(false)
+    }
+  }
+})
 
 el('#select-history').onclick = () => {
   marked = marked ? undefined : new Set()
@@ -990,7 +1296,7 @@ async function clearHistory(ids) {
   }
 }
 el('#zoom').onclick = el('#result-picture').onclick = () => {
-  if (!selected || view !== 'result') return
+  if (!canvasResult || view !== 'result') return
   lightbox.querySelector('img').src = el('#hero').src
   lightbox.showModal()
 }
@@ -998,6 +1304,7 @@ el('#close').onclick = () => lightbox.close()
 lightbox.onclick = event => { if (event.target === lightbox) lightbox.close() }
 el('#hero').onload = event => event.target.classList.add('reveal')
 
+initShortcuts()
 chooseRatio('16:9')
 rangeValue('#image-strength', '#strength-value')
 rangeValue('#control-strength', '#control-value')

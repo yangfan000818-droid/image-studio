@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  DEFAULT_STEPS, generationPayload, isPiJob, jobPhase, outlineTarget, renderMode, resultImageId, reverseAnswer,
+  DEFAULT_STEPS, generationPayload, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
   reversePayload, sampling, studioClientId, workflowNodes
 } from '../web/workflow.mjs'
 
@@ -118,4 +118,14 @@ test('the local client marker fits server validation and does not mislabel web h
   assert.equal(isPiJob({ client_id: 1 }), false)
   assert.equal(renderMode({ control: 'canny' }), 'canny')
   assert.equal(renderMode({ state: 'queued' }), undefined)
+})
+
+test('renderPreviewView shows overlay for Canny, original for edit, and result for text or missing source', () => {
+  assert.equal(renderPreviewView('canny', true, { canny_preview: true }), 'overlay')
+  assert.equal(renderPreviewView('canny', true, { canny_preview: false }), 'original')
+  assert.equal(renderPreviewView('edit', true, { canny_preview: true }), 'original')
+  assert.equal(renderPreviewView('text', true, { canny_preview: true }), 'result')
+  assert.equal(renderPreviewView('text', false, { canny_preview: true }), 'result')
+  assert.equal(renderPreviewView('canny', false, { canny_preview: true }), 'result')
+  assert.equal(renderPreviewView('edit', false, { canny_preview: false }), 'result')
 })

@@ -30,6 +30,13 @@ export function renderBlock(mode, source, capabilities) {
   return source ? '' : '请先选择参考图。'
 }
 
+export function renderPreviewView(mode, hasSource, capabilities) {
+  if (!hasSource) return 'result'
+  if (mode === 'canny') return capabilities?.canny_preview === true ? 'overlay' : 'original'
+  if (mode === 'edit') return 'original'
+  return 'result'
+}
+
 export function generationPayload(settings) {
   const { mode, source, capabilities, width, height, steps, seed } = settings
   const prompt = settings.prompt.trim()
