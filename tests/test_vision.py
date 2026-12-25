@@ -111,6 +111,17 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         server.app.state.job = None
         self.assertEqual((await server.job_status(job['id']))['result_id'], job['result_id'])
 
+    async def test_group_and_hidden_apply_to_both_retry_results(self):
+        with mock.patch.object(server, 'run_vision', return_value={
+                'verdict': 'fail', 'evidence': 'missing cup', 'fix': 'add cup'}):
+            job = await self.generate(review_prompt='a cup', retry_prompt='another cup',
+                                      group='候选', hidden=True)
+        self.assertEqual(job['state'], 'done')
+        self.assertEqual(server.history(), [])
+        records = {record['id']: record for record in server.history('1')}
+        self.assertEqual(set(records), {job['id'], job['result_id']})
+        self.assertTrue(all(record['hidden'] and record['group'] == '候选' for record in records.values()))
+
     async def test_pass_uncertain_and_unavailable_stop_retries(self):
         for verdict in ('pass', 'uncertain', 'unavailable'):
             with self.subTest(verdict=verdict), mock.patch.object(server, 'run_vision') as review:

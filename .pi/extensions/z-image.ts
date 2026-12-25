@@ -252,6 +252,9 @@ const renderFields = {
 	height: Type.Optional(Type.Integer({ minimum: 512, maximum: 2048, multipleOf: 16, description: "宽 × 高不得超过 4,194,304 像素。" })),
 	steps: Type.Optional(Type.Integer({ minimum: 1, maximum: 20 })),
 	seed: Type.Optional(Type.Integer({ minimum: 0, maximum: 4294967295 })),
+	group: Type.Optional(Type.String({ minLength: 1, maxLength: 64,
+		description: "用户指定的图库分组名称。同一任务续作时复用相同名称；未指定分组则不传。" })),
+	hidden: Type.Optional(Type.Boolean({ description: "仅在用户要求本轮从默认图库隐藏时传 true；省略默认可见。" })),
 };
 
 async function generationResult(finished: Job, signal: AbortSignal | undefined) {
@@ -322,6 +325,7 @@ function generationTool(name: string, label: string, edit: boolean) {
 			const settings: JsonObject = {
 				prompt: params.prompt, width: params.width, height: params.height,
 				steps: params.steps, seed: params.seed, image_data: data ?? null,
+				group: params.group, hidden: params.hidden,
 				image_strength: params.image_strength ?? 0.75,
 				review_prompt: params.vision === false ? undefined : params.review_prompt ?? params.prompt,
 				retry_prompt: retry,
@@ -396,6 +400,7 @@ function cannyTool() {
 			const finished = await runJob("generate", {
 				prompt, image_data, control: "canny", control_strength: params.control_strength,
 				width: params.width, height: params.height, steps: params.steps, seed: params.seed,
+				group: params.group, hidden: params.hidden,
 				review_prompt: params.vision === false || capabilities.vision !== true ? undefined
 					: reviewPrompt ?? (instruction || prompt),
 			}, signal, onUpdate, inferred ? "2/2 Canny 生图 · " : "Canny 生图 · ");
@@ -436,7 +441,7 @@ async function imageCallKey(name: string, input: JsonObject, tool: ToolInfo, res
 	}
 	// Distinct prompts, seeds or other render parameters can be intentional variants.
 	const properties = (tool.parameters as { properties?: JsonObject }).properties;
-	return JSON.stringify([name, Object.keys(properties ?? input).sort().map(key => {
+	return JSON.stringify([name, Object.keys(properties ?? input).filter(key => key !== "group" && key !== "hidden").sort().map(key => {
 		const value = input[key];
 		return [key, typeof value === "string" && key !== "image_path" ? value.trim() : value];
 	})]);
@@ -604,9 +609,11 @@ export default function (pi: ExtensionAPI) {
 			let question = params.review_prompt;
 			if (params.vision !== false) {
 				if (!question) {
-					const history = await request("/api/history", { signal });
-					const record = Array.isArray(history) && history.find(item => item?.id === params.image_id);
-					question = record?.review_prompt || record?.prompt;
+					const record = await request(`/api/history/${params.image_id}`, { signal });
+					if (isObject(record)) {
+						const original = record.review_prompt || record.prompt;
+						if (typeof original === "string") question = original;
+					}
 				}
 				if (!question) throw new Error("请提供 review_prompt 指定验收要求");
 				const job = await runJob("vision", { image_id: params.image_id, question, review: true }, signal, onUpdate);
@@ -624,11 +631,13 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool(defineTool({
 		name: "z_image_status",
 		label: "Z-Image 状态",
-		description: "查看本机 7860 的当前任务、Canny 和看图是否可用、画面风格和最近生成记录。",
-		parameters: Type.Object({}),
-		async execute(_toolCallId, _params, signal) {
+		description: "查看本机 7860 的当前任务、Canny 和看图是否可用、画面风格和最近生成记录。默认不列隐藏图。",
+		parameters: Type.Object({
+			show_hidden: Type.Optional(Type.Boolean({ description: "仅在用户明确要求查找隐藏图片时传 true。" })),
+		}),
+		async execute(_toolCallId, params, signal) {
 			const [statusValue, historyValue] = await Promise.all([
-				request("/api/status", { signal }), request("/api/history", { signal }),
+				request("/api/status", { signal }), request(params.show_hidden ? "/api/history?show_hidden=1" : "/api/history", { signal }),
 			]);
 			if (!isObject(statusValue) || !("job" in statusValue)) throw new Error("Z-Image 服务返回了无效状态");
 			const status = { ...statusValue, job: statusValue.job === null ? null : asJob(statusValue.job) };

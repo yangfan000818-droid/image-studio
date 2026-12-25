@@ -69,6 +69,8 @@ PROMPT_LIMIT = 3000
 LORA_SHA256_PATTERN = re.compile(r'[0-9a-f]{64}')
 _LORA_HASH_CACHE = {}
 OutputSide = Annotated[int, Field(ge=512, le=MAX_OUTPUT_SIDE, multiple_of=16)]
+GroupName = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[^\x00-\x1f\x7f]+$')]
+HistoryId = Annotated[str, Field(pattern=f'^{ID_PATTERN.pattern}$')]
 
 
 class Prompt(BaseModel):
@@ -110,6 +112,8 @@ class Settings(Prompt, ImageInput):
     retry_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
     check_color: str | None = Field(default=None, pattern='^[红橙金黄绿青蓝紫粉]$')
     check_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
+    group: GroupName | None = None
+    hidden: bool = False
 
     @model_validator(mode='after')
     def check_control(self):
@@ -144,6 +148,21 @@ class Verdict(BaseModel):
 
 class ClearHistory(BaseModel):
     ids: list[str] = Field(min_length=1)
+
+
+class UpdateHistory(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
+    ids: list[HistoryId] = Field(min_length=1)
+    group: GroupName | None = None
+    hidden: bool | None = None
+
+    @model_validator(mode='after')
+    def check_update(self):
+        if 'hidden' in self.model_fields_set and self.hidden is None:
+            raise ValueError('hidden 必须为布尔值')
+        if not self.model_fields_set & {'group', 'hidden'}:
+            raise ValueError('请指定分组或隐藏状态')
+        return self
 
 
 class CannyPreviewRequest(BaseModel):
@@ -1240,9 +1259,9 @@ async def job_status(image_id: str):
     terminal = app.state.terminal_jobs.get(image_id)
     if terminal:
         return terminal['job']
-    for record in await asyncio.to_thread(history):
-        if record['id'] == image_id:
-            return record
+    record = await asyncio.to_thread(history_record, OUTPUT / image_id)
+    if record is not None:
+        return record
     raise HTTPException(404, '找不到该任务')
 
 
@@ -1413,27 +1432,89 @@ async def cancel_by_client(client_id: str):
     return job
 
 
+def history_record(folder):
+    if folder.is_symlink() or not ID_PATTERN.fullmatch(folder.name):
+        return None
+    image = folder / 'image.png'
+    params = folder / 'params.json'
+    if not image.is_file() or image.is_symlink() or params.is_symlink() or not params.is_file():
+        return None
+    try:
+        record = json.loads(params.read_text())
+    except (OSError, ValueError):
+        return None
+    if isinstance(record, dict) and record.get('id') == folder.name:
+        return record
+    return None
+
+
 @app.get('/api/history')
-def history():
+def history(show_hidden: str = ''):
     records = []
     for folder in sorted(OUTPUT.iterdir(), reverse=True):
-        if folder.is_symlink() or not ID_PATTERN.fullmatch(folder.name):
-            continue
-        image = folder / 'image.png'
-        params = folder / 'params.json'
-        if not image.is_file() or image.is_symlink() or params.is_symlink():
-            continue
-        try:
-            record = json.loads(params.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(record, dict) and record.get('id') == folder.name:
+        record = history_record(folder)
+        if record is not None and (show_hidden == '1' or record.get('hidden') is not True):
             records.append(record)
     return records
 
 
+@app.get('/api/history/{image_id}')
+def history_item(image_id: str):
+    if not ID_PATTERN.fullmatch(image_id):
+        raise HTTPException(404)
+    record = history_record(OUTPUT / image_id)
+    if record is None:
+        raise HTTPException(404, '找不到该图片')
+    return record
+
+
+def update_history_records(ids, updates):
+    records = {image_id: history_record(OUTPUT / image_id) for image_id in ids}
+    if len(records) != len(ids) or any(record is None for record in records.values()):
+        raise HTTPException(409, '历史记录已更新，请核对后再修改。')
+    # Stage the batch first; each replacement is atomic for concurrent readers.
+    with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='.history-') as staging:
+        for image_id, record in records.items():
+            record.update(updates)
+            if record.get('group') is None:
+                record.pop('group', None)
+            (Path(staging) / image_id).write_text(json.dumps(record, ensure_ascii=False, indent=2))
+        for image_id in records:
+            (Path(staging) / image_id).replace(OUTPUT / image_id / 'params.json')
+    return records
+
+
+@app.post('/api/history/update')
+async def update_history(request: UpdateHistory):
+    updates = request.model_dump(exclude={'ids'}, exclude_unset=True)
+    async with app.state.control_lock:
+        require_idle()
+        try:
+            records, cancelled = await await_task_with_cancel(asyncio.create_task(asyncio.to_thread(
+                update_history_records, request.ids, updates)))
+            snapshots = [app.state.job, *(entry['job'] for entry in app.state.terminal_jobs.values())]
+            for job in snapshots:
+                if not job or job.get('mode') == 'vision':
+                    continue
+                record = records.get(job.get('result_id', job['id']))
+                if record is None:
+                    continue
+                for key in updates:
+                    if key in record:
+                        job[key] = record[key]
+                    else:
+                        job.pop(key, None)
+            if cancelled:
+                raise asyncio.CancelledError
+            return {'updated': len(records)}
+        except OSError:
+            raise HTTPException(500, '未能更新全部记录，请刷新图库后重试。') from None
+        finally:
+            app.state.history_revision += 1
+
+
 def trash_history(ids):
-    available = {record['id'] for record in history()}
+    available = {record['id'] for record in history('1')}
     requested = set(ids)
     if len(requested) != len(ids) or not requested.issubset(available):
         raise HTTPException(409, '历史记录已更新，请核对后再删除。')

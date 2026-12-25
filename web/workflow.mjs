@@ -44,6 +44,12 @@ export function generationPayload(settings) {
   const blocked = renderBlock(mode, source, capabilities)
   if (blocked) throw new Error(blocked)
   const payload = { prompt, width, height, steps, seed }
+  const group = settings.group?.trim()
+  if (group && ([...group].length > 64 || /[\u0000-\u001f\u007f]/.test(group))) {
+    throw new Error('分组名称不能超过 64 字或包含控制字符。')
+  }
+  if (group) payload.group = group
+  if (settings.hidden) payload.hidden = true
   if (settings.review) {
     if (capabilities.vision !== true) throw new Error('视觉模型不可用；请取消勾选复核或安装模型后重试。')
     payload.review_prompt = prompt
@@ -63,6 +69,27 @@ export function generationPayload(settings) {
     }
   }
   return payload
+}
+
+export const showsHiddenHistory = search => new URLSearchParams(search).get('show_hidden') === '1'
+
+export function groupHistory(records) {
+  const sections = []
+  const groups = new Map()
+  for (const record of records) {
+    if (!record.group) {
+      sections.push({ records: [record] })
+      continue
+    }
+    let section = groups.get(record.group)
+    if (!section) {
+      section = { group: record.group, records: [] }
+      groups.set(record.group, section)
+      sections.push(section)
+    }
+    section.records.push(record)
+  }
+  return sections
 }
 
 export function outlineTarget({ mode, source, sourceRevision, size, capabilities }) {

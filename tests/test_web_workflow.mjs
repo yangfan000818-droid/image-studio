@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  DEFAULT_STEPS, generationPayload, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
+  DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
   reversePayload, sampling, studioClientId, workflowNodes
 } from '../web/workflow.mjs'
 
@@ -27,6 +27,30 @@ test('text, ordinary edit and Canny submit exclusive fields, preserve zero seed 
     prompt: text.prompt, width: 512, height: 512, steps: 20, seed: 0, review_prompt: text.prompt,
     image_data: source, control: 'canny', control_strength: 0
   })
+})
+
+test('group and hidden are optional generation settings', () => {
+  const baseline = generationPayload(settings)
+  assert.deepEqual(generationPayload({ ...settings, group: '  海报候选  ', hidden: true }), {
+    ...baseline, group: '海报候选', hidden: true
+  })
+  assert.deepEqual(generationPayload({ ...settings, group: ' ', hidden: false }), baseline)
+  assert.throws(() => generationPayload({ ...settings, group: '图'.repeat(65) }), /分组名称/)
+})
+
+test('history only opts into hidden records with the explicit query and groups by exact name', () => {
+  assert.equal(showsHiddenHistory('?show_hidden=1'), true)
+  for (const search of ['', '?show_hidden', '?show_hidden=0', '?show_hidden=true']) {
+    assert.equal(showsHiddenHistory(search), false)
+  }
+  const recent = { id: 1, group: '海报' }
+  const ungrouped = { id: 2 }
+  const older = { id: 3, group: '海报', hidden: true }
+  const other = { id: 4, group: '海报 B' }
+  assert.deepEqual(groupHistory([recent, ungrouped, older, other]), [
+    { group: '海报', records: [recent, older] }, { records: [ungrouped] },
+    { group: '海报 B', records: [other] }
+  ])
 })
 
 test('a blocked mode, required review or missing LoRA does not silently fall back', () => {

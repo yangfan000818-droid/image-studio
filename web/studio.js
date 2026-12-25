@@ -1,7 +1,8 @@
 import {
   MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
-  renderMode, renderBlock, renderPreviewView, generationPayload, outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes
-} from './workflow.mjs?v=6'
+  renderMode, renderBlock, renderPreviewView, generationPayload, showsHiddenHistory, groupHistory,
+  outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes
+} from './workflow.mjs?v=7'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -26,6 +27,8 @@ const loraField = el('#lora')
 const loraScale = el('#lora-scale')
 const loraHint = el('#lora-hint')
 const reviewField = el('#review')
+const groupField = el('#image-group')
+const hideResultField = el('#hide-result')
 const createButton = el('#create')
 const createLabel = el('#create-label')
 const reverseButton = el('#reverse')
@@ -35,6 +38,9 @@ const toggleLibraryButton = el('#toggle-library')
 const feedback = el('#feedback')
 const progress = el('#progress')
 const gallery = el('#gallery')
+const showHidden = showsHiddenHistory(location.search)
+const groupDialog = el('#assign-group')
+const groupName = el('#group-name')
 const clearDialog = el('#confirm-clear')
 const lightbox = el('#lightbox')
 const galleryModal = el('#gallery-modal')
@@ -111,6 +117,7 @@ let clearing = false
 let historyLoaded = false
 let historyRevision
 let canvasResult
+let sessionHiddenResult
 let modalRecord
 let modalOpener
 let modalActionFocus = false
@@ -338,7 +345,8 @@ function formatRecordMeta(record) {
     renderKind === 'edit' ? '保留度 ' + (record.image_strength ?? 0.75) : ''
   return [renderKind && MODE_LABELS[renderKind], strength, record.steps + ' 步',
     '种子 ' + (Number.isFinite(record.seed) ? record.seed : '—'), record.seconds.toFixed(1) + ' 秒',
-    loraDescription(record), isPiJob(record) ? 'Pi 调用' : ''].filter(Boolean).join(' · ')
+    loraDescription(record), record.group && `分组：${record.group}`, record.hidden === true && '已隐藏',
+    isPiJob(record) ? 'Pi 调用' : ''].filter(Boolean).join(' · ')
 }
 
 function updateVisionReport(report, vision, open) {
@@ -569,7 +577,10 @@ function updateSelection(updateTiles = false) {
   el('#history-actions').hidden = !marked
   el('#select-all').disabled = clearing
   text(el('#select-all'), size && count === size ? '取消全选' : '全选')
-  el('#clear-history').disabled = !online || isActive(run?.job) || clearing || !count
+  const blocked = !online || isActive(run?.job) || clearing
+  const selected = marked ? [...marked].map(id => historyRecords.get(id)) : []
+  el('#clear-history').disabled = el('#group-history').disabled = el('#hide-history').disabled = blocked || !count
+  text(el('#hide-history'), count && selected.every(record => record?.hidden === true) ? '取消隐藏' : '隐藏')
   text(el('#clear-history'), '删除 (' + count + ')')
   if (!updateTiles) return
   for (const [id, button] of historyButtons) {
@@ -596,14 +607,15 @@ function historyButton(record, fresh) {
   time.textContent = created.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
   const fromPi = isPiJob(record)
   const modeName = MODE_LABELS[renderMode(record)]
-  const label = [modelName(record), modeName, created.toLocaleString(), fromPi && 'Pi 调用'].filter(Boolean).join(' · ')
+  const label = [modelName(record), modeName, created.toLocaleString(), fromPi && 'Pi 调用',
+    record.group, record.hidden === true && '已隐藏'].filter(Boolean).join(' · ')
   button.title = [label, recordModel(record) === 'z-image-turbo' && record.prompt, loraDescription(record)].filter(Boolean).join(' · ')
   button.setAttribute('aria-label', label)
   button.append(image, time)
-  if (fromPi || renderMode(record) === 'canny') {
+  if (record.hidden === true || fromPi || renderMode(record) === 'canny') {
     const tag = document.createElement('span')
     tag.className = 'thumb-tag'
-    tag.textContent = fromPi ? 'Pi' : 'Canny'
+    tag.textContent = record.hidden === true ? '已隐藏' : fromPi ? 'Pi' : 'Canny'
     button.append(tag)
   }
   button.onclick = () => {
@@ -617,39 +629,74 @@ function historyButton(record, fresh) {
   }
   return button
 }
+function renderHistorySections(sections) {
+  const fragment = document.createDocumentFragment()
+  const names = document.createDocumentFragment()
+  for (const { group, records } of sections) {
+    if (!group) {
+      fragment.append(historyButtons.get(records[0].id))
+      continue
+    }
+    const section = document.createElement('section')
+    section.className = 'history-group'
+    section.setAttribute('aria-label', group)
+    const heading = document.createElement('h3')
+    heading.className = 'history-group-title'
+    heading.textContent = `${group} · ${records.length} 张`
+    section.append(heading, ...records.map(record => historyButtons.get(record.id)))
+    fragment.append(section)
+    const option = document.createElement('option')
+    option.value = group
+    names.append(option)
+  }
+  gallery.replaceChildren(fragment)
+  el('#history-groups').replaceChildren(names)
+}
+
 async function refreshHistory(expected = revision) {
-  const data = await api('history')
+  const data = await api(showHidden ? 'history?show_hidden=1' : 'history')
   if (expected !== revision) return false
   if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
-  const records = data.filter(item => isJobId(item?.id)).map(historyRecord)
+  const sections = groupHistory(data.filter(item => isJobId(item?.id)).map(historyRecord))
+  const records = sections.flatMap(section => section.records)
   const present = new Set(records.map(item => item.id))
+  const resultId = wantedResult
+  const previewId = sessionHiddenResult && (resultId === sessionHiddenResult || canvasResult?.id === sessionHiddenResult) && sessionHiddenResult
+  let privatePreview
+  if (previewId && !present.has(previewId)) {
+    try { privatePreview = historyRecord(await api('history/' + previewId)) }
+    catch (error) { if (error.status !== 404) throw error }
+    if (expected !== revision) return false
+  }
   if (marked && [...marked].some(id => !present.has(id))) {
     clearDialog.close()
+    groupDialog.close()
     marked = new Set([...marked].filter(id => present.has(id)))
   }
   if (!present.size) marked = undefined
-  const focused = gallery.contains(document.activeElement) ? document.activeElement : undefined
-  for (const [id, button] of historyButtons) {
-    if (!present.has(id)) {
-      button.remove()
-      historyButtons.delete(id)
-      historyRecords.delete(id)
-    }
+  const focusedId = gallery.contains(document.activeElement) && document.activeElement.dataset.id
+  const previousIds = [...historyRecords.keys()]
+  let layoutChanged = records.length !== previousIds.length
+  for (const [id] of historyButtons) {
+    if (!present.has(id)) historyButtons.delete(id)
   }
+  const oldRecords = new Map(historyRecords)
+  historyRecords.clear()
   records.forEach((record, index) => {
     historyRecords.set(record.id, record)
-    let button = historyButtons.get(record.id)
-    if (!button) {
-      button = historyButton(record, historyLoaded)
-      historyButtons.set(record.id, button)
+    const previous = oldRecords.get(record.id)
+    if (!previous || previous.group !== record.group || previous.hidden !== record.hidden) {
+      historyButtons.set(record.id, historyButton(record, historyLoaded && !previous))
+      layoutChanged = true
     }
-    if (gallery.children[index] !== button) gallery.insertBefore(button, gallery.children[index] || null)
+    if (previousIds[index] !== record.id) layoutChanged = true
   })
-  const result = wantedResult && historyRecords.get(wantedResult)
+  if (layoutChanged) renderHistorySections(sections)
+  const result = resultId && (historyRecords.get(resultId) || (privatePreview?.id === resultId ? privatePreview : undefined))
   if (result) {
     showCanvasResult(result, true)
   } else if (canvasResult) {
-    const updatedCanvas = historyRecords.get(canvasResult.id)
+    const updatedCanvas = historyRecords.get(canvasResult.id) || (privatePreview?.id === canvasResult.id ? privatePreview : undefined)
     showCanvasResult(updatedCanvas, false)
   } else {
     paintPreview()
@@ -667,7 +714,7 @@ async function refreshHistory(expected = revision) {
   el('#history-empty').hidden = Boolean(records.length)
   text(el('#history-empty'), '还没有生成记录。')
   updateSelection(true)
-  if (focused?.isConnected && document.activeElement === document.body) focused.focus({ preventScroll: true })
+  if (focusedId && document.activeElement === document.body) historyButtons.get(focusedId)?.focus({ preventScroll: true })
   return true
 }
 
@@ -757,7 +804,8 @@ function updateWorkflow() {
   if (active && !message) message = run.cancelMessage || (cancelling === run ? '已请求取消，等待本机服务确认。' : STATE_LABELS[job.state] || '任务进行中')
   if (!message && job?.state === 'done') {
     message = run.kind === 'reverse' ? '反推完成。检查或修改提示词，再点击生成。' :
-      run.kind === 'vision' ? '独立看图已完成，没有生成图片。' : '成图已保存，可在预览或图库查看。'
+      run.kind === 'vision' ? '独立看图已完成，没有生成图片。' :
+        job.hidden === true ? '成图已保存，默认图库不显示。' : '成图已保存，可在预览或图库查看。'
   }
   if (!message && job?.state === 'cancelled') {
     message = resultImageId(job) ? '已取消补画，首图已保存。' : job.message || '任务已取消。'
@@ -797,10 +845,17 @@ function applyJob(target, job) {
   target.job = { ...job, client_id: job.client_id ?? target.job.client_id }
   target.checking = false
   run = target
+  if (target.local && target.kind === 'render' && !target.jobAccepted && isJobId(job.id)) {
+    target.jobAccepted = true
+    hideResultField.checked = false
+  }
   if (!active) {
     if (cancelling === target) cancelling = undefined
     const imageId = resultImageId(job)
-    if (isJobId(imageId)) wantedResult = imageId
+    if (isJobId(imageId)) {
+      wantedResult = imageId
+      sessionHiddenResult = target.local && job.hidden === true ? imageId : undefined
+    }
   }
   updateUI()
   if (wasActive && !active && (fromCancel || (target.restoreFocus && document.activeElement === document.body))) {
@@ -1056,7 +1111,8 @@ form.onsubmit = event => {
     const payload = generationPayload({ mode, source: sourceData, capabilities, width, height,
       prompt: promptField.value, steps: stepsField.valueAsNumber, seed: seedField.value === '' ? null : seedField.valueAsNumber,
       imageStrength: el('#image-strength').valueAsNumber, controlStrength: el('#control-strength').valueAsNumber,
-      review: reviewField.checked, lora: currentLora(), loraScale: loraScale.valueAsNumber })
+      review: reviewField.checked, lora: currentLora(), loraScale: loraScale.valueAsNumber,
+      group: groupField.value, hidden: hideResultField.checked })
     void submit('render', payload, createButton)
   } catch (error) { editDraft(errorText(error)) }
 }
@@ -1220,7 +1276,7 @@ for (const zone of [referencePanel, resultPanel]) {
 
 // Paste reference image via Cmd/Ctrl+V without hijacking text paste
 document.addEventListener('paste', event => {
-  if (fields.disabled || sourceLoading || lightbox.open || clearDialog.open || galleryModal.open) return
+  if (fields.disabled || sourceLoading || lightbox.open || clearDialog.open || groupDialog.open || galleryModal.open) return
   const clipboard = event.clipboardData
   if (!clipboard) return
   const target = event.target
@@ -1236,7 +1292,7 @@ document.addEventListener('paste', event => {
 
 // Global keyboard navigation: Escape & gallery modal ArrowLeft/ArrowRight
 document.addEventListener('keydown', event => {
-  if (lightbox.open || clearDialog.open) return
+  if (lightbox.open || clearDialog.open || groupDialog.open) return
   if (galleryModal.open) {
     if ((event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
     event.preventDefault()
@@ -1262,6 +1318,49 @@ el('#select-all').onclick = () => {
   if (marked.size === historyButtons.size) marked.clear()
   else marked = new Set(historyButtons.keys())
   updateSelection(true)
+}
+el('#group-history').onclick = () => {
+  if (!marked?.size || el('#group-history').disabled) return
+  const groups = new Set([...marked].map(id => historyRecords.get(id)?.group))
+  groupName.value = groups.size === 1 ? [...groups][0] || '' : ''
+  groupDialog.showModal()
+}
+el('#cancel-group').onclick = () => groupDialog.close()
+el('#group-form').onsubmit = event => {
+  event.preventDefault()
+  groupDialog.close()
+  if (marked?.size && !el('#group-history').disabled) {
+    const group = groupName.value.trim() || null
+    void changeHistory({ ids: [...marked], group }, group ? `已归入「${group}」` : '已取消归组')
+  }
+}
+el('#hide-history').onclick = () => {
+  if (!marked?.size || el('#hide-history').disabled) return
+  const ids = [...marked]
+  const hidden = !ids.every(id => historyRecords.get(id)?.hidden === true)
+  void changeHistory({ ids, hidden }, hidden ? '已隐藏' : '已取消隐藏')
+}
+async function changeHistory(payload, label) {
+  clearing = true
+  revision++
+  updateUI()
+  updateSelection(true)
+  text(el('#history-status'), '正在更新图库…')
+  try {
+    const result = await api('history/update', payload)
+    marked = undefined
+    if (payload.hidden === true && payload.ids.includes(sessionHiddenResult)) sessionHiddenResult = undefined
+    text(el('#history-status'), `${label}（${result.updated} 张）。`)
+  } catch (error) {
+    text(el('#history-status'), errorText(error))
+  } finally {
+    historyRevision = undefined
+    clearing = false
+    updateUI()
+    updateSelection(true)
+    requestPoll()
+    el('#select-history').focus({ preventScroll: true })
+  }
 }
 el('#clear-history').onclick = () => {
   if (!marked?.size || el('#clear-history').disabled) return

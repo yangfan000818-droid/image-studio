@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Z-Image Studio</title>
-  <link rel="stylesheet" href="/studio.css?v=21">
-  <script type="module" src="/studio.js?v=44"></script>
+  <link rel="stylesheet" href="/studio.css?v=22">
+  <script type="module" src="/studio.js?v=46"></script>
 </head>
 <body>
 <header class="topbar" id="top">
@@ -131,6 +131,11 @@
                 <p class="hint" id="lora-hint" hidden></p>
               </div>
               <p class="hint" id="canny-lora-note" hidden>Canny 不使用 LoRA；切回文生图或普通图生图会恢复已选风格。 <a href="#result-panel" id="inspect-size" hidden>查看轮廓</a></p>
+              <div class="history-options">
+                <label>图库分组<input id="image-group" type="text" list="history-groups" maxlength="64" placeholder="选填；同名归组" autocomplete="off"></label>
+                <datalist id="history-groups"></datalist>
+                <label class="review-option"><input id="hide-result" type="checkbox">本轮从图库隐藏</label>
+              </div>
             </section>
 
             <section class="form-section form-section-review" id="review-panel" aria-labelledby="review-title" tabindex="-1">
@@ -212,6 +217,8 @@
       </div>
       <div class="history-actions" id="history-actions" hidden>
         <button type="button" id="select-all">全选</button>
+        <button type="button" id="group-history" disabled>归组</button>
+        <button type="button" id="hide-history" disabled>隐藏</button>
         <button type="button" class="danger" id="clear-history" disabled>删除 (0)</button>
       </div>
       <p class="hint" id="history-status" role="status"></p>
@@ -251,6 +258,13 @@
       <details id="modal-vision-report" hidden><summary></summary><div></div></details>
     </footer>
   </div>
+</dialog>
+<dialog id="assign-group" aria-labelledby="assign-group-title">
+  <form id="group-form" method="dialog">
+    <h2 id="assign-group-title">为选中的图片设置分组</h2>
+    <label>分组名称<input id="group-name" type="text" list="history-groups" maxlength="64" placeholder="留空则取消归组" autocomplete="off" autofocus></label>
+    <div class="tools"><button type="button" id="cancel-group">取消</button><button type="submit">保存</button></div>
+  </form>
 </dialog>
 <dialog id="confirm-clear" aria-labelledby="clear-title" aria-describedby="clear-detail">
   <h2 id="clear-title">删除选中的 <span id="history-count"></span> 张图片？</h2>

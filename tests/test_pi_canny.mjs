@@ -48,7 +48,8 @@ function studio(t, replies) {
 	t.mock.method(globalThis, "fetch", async (url, init = {}) => {
 		assert.equal(new URL(url).origin, "http://127.0.0.1:7860");
 		assert.equal(init.redirect, "error");
-		const endpoint = new URL(url).pathname;
+		const { pathname, search } = new URL(url);
+		const endpoint = pathname + search;
 		const body = init.body && JSON.parse(init.body);
 		calls.push({ endpoint, method: init.method ?? "GET", body });
 		assert.ok(Object.hasOwn(replies, endpoint), `Unexpected request: ${endpoint}`);
@@ -106,14 +107,26 @@ test("Pi uses the same original attachment in the two ordered jobs and returns P
 	assert.deepEqual(result.content.at(-1), { type: "image", data: image, mimeType: "image/png" });
 });
 
+test("Pi history only lists hidden images when requested", async t => {
+	const hidden = { ...renderJob, group: "剪纸候选", hidden: true };
+	const calls = studio(t, { "/api/status": { job: null }, "/api/history": [], "/api/history?show_hidden=1": [hidden] });
+	const status = tools.get("z_image_status");
+	assert.deepEqual((await status.execute("status-test", {})).details.history, []);
+	assert.deepEqual((await status.execute("status-test", { show_hidden: true })).details.history, [hidden]);
+	assert.deepEqual(calls.filter(call => call.endpoint.startsWith("/api/history")).map(call => call.endpoint),
+		["/api/history", "/api/history?show_hidden=1"]);
+});
+
 test("an approved prompt skips vision and preserves explicit zero strength", async t => {
 	const calls = studio(t, {
 		"/api/status": { capabilities: { controlnet_canny: true, vision: false } },
 		"/api/generate": renderJob, [`/api/jobs/${renderId}`]: renderJob, ...imageReply(),
 	});
-	await canny({ attachment: 1, prompt, control_strength: 0, steps: 12 });
+	await canny({ attachment: 1, prompt, control_strength: 0, steps: 12, group: "剪纸候选", hidden: true });
 	assert.ok(!calls.some(call => call.endpoint === "/api/vision"));
 	const body = calls[1].body;
+	assert.equal(body.group, "剪纸候选");
+	assert.equal(body.hidden, true);
 	assert.equal(body.prompt, prompt);
 	assert.equal(body.control_strength, 0);
 	assert.equal(body.steps, 12);
@@ -397,11 +410,11 @@ test("Pi associates each retry report with its own image and allows a new review
 
 test("an unavailable built-in report allows review, and that completed review is then reused", async t => {
 	const criterion = "核对两张帆。";
-	const rendered = { ...renderJob, mode: "text-to-image", review_prompt: criterion, vision: { verdict: "unavailable", evidence: "视觉复核未完成。" } };
+	const rendered = { ...renderJob, mode: "text-to-image", hidden: true, review_prompt: criterion, vision: { verdict: "unavailable", evidence: "视觉复核未完成。" } };
 	const reviewed = { ...visionJob, vision: { verdict: "pass", evidence: "两张帆。", fix: "" } };
 	const calls = studio(t, {
 		"/api/generate": rendered, [`/api/jobs/${renderId}`]: rendered, ...imageReply(),
-		"/api/history": [rendered], "/api/vision": reviewed, [`/api/jobs/${visionId}`]: reviewed,
+		[`/api/history/${renderId}`]: rendered, "/api/vision": reviewed, [`/api/jobs/${visionId}`]: reviewed,
 	});
 	const { session, faux, ask, reply, call } = await scriptedSession(t);
 	faux.setResponses([
@@ -451,14 +464,17 @@ test("Pi resolves path aliases without letting invalid siblings poison the guard
 test("blocked duplicates do not spend the allowance for distinct render variants", async t => {
 	const calls = studio(t, { "/api/generate": renderJob, [`/api/jobs/${renderId}`]: renderJob, ...imageReply() });
 	const { session, faux, ask, reply, call } = await scriptedSession(t);
-	const render = seed => call("z_image_generate", { prompt, seed, vision: false });
+	const render = seed => call("z_image_generate", { prompt, seed, vision: false, group: "帆船", hidden: seed === 0 });
 	faux.setResponses([
-		reply([render(0), ...Array.from({ length: 9 }, () => call("z_image_generate", { vision: false, seed: "0", prompt: ` ${prompt} ` }))]),
+		reply([render(0), ...Array.from({ length: 9 }, () => call("z_image_generate", {
+			vision: false, seed: "0", prompt: ` ${prompt} `, group: "另一个组", hidden: false,
+		}))]),
 		reply(render(1)),
 		reply("已生成两版。"),
 	]);
 	await ask("用两个种子画两版。", 0);
-	assert.deepEqual(calls.filter(item => item.method === "POST").map(item => item.body.seed), [0, 1]);
+	assert.deepEqual(calls.filter(item => item.method === "POST").map(({ body }) => [body.seed, body.group, body.hidden]),
+		[[0, "帆船", true], [1, "帆船", false]]);
 	const results = session.messages.filter(message => message.role === "toolResult");
 	assert.equal(results.length, 11);
 	for (const duplicate of results.slice(1, -1)) assert.match(duplicate.content[0].text, /未提交重复任务/);
