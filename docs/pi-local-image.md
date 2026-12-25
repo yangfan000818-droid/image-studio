@@ -74,7 +74,7 @@ Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lor
 
 | 目录 | 模板 | 尺寸 | 说明 |
 | --- | --- | --- | --- |
-| `aurora` | [`aurora-dream`](../script/aurora/aurora-dream.json) | 1024 × 1280 | 极光旧梦 · 暖金逆光厚涂光效，默认 `impasto` 0.8，内置暖金逆光、金色光柱、暗场强轮廓光 3 档变体（后两档为 1280 × 720 横幅） |
+| `aurora` | [`aurora-dream`](../script/aurora/aurora-dream.json) | 1024 × 1280 | 极光旧梦 · 厚涂逆光光效，默认 `impasto` 0.8，内置暖金逆光、金色光柱、暗场强轮廓光、冷色冰晶 4 档变体（金色光柱与暗场档为 1280 × 720 横幅） |
 
 模板记录成图时的 `lora`、`lora_scale`、`width`、`height`、`steps`、`prompt` 和 `review_prompt`（可选 `seed`，不选 LoRA 时 `lora`、`lora_scale` 为 `null`），`prompt` 逐字来自该次成图的 `params.json`，成图带 `review_prompt` 时一并照录，否则按画面描述补写。`swap_hints` 写明改哪一段可以换场景、表情、气质和画幅，`lessons` 记录本次调参得到的措辞结论，`verified` 记录已稳定项，`unstable` 记录逐次波动项，二者均可省略。同一目录或不同目录可以放任意多个模板。
 

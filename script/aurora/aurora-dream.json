@@ -1,6 +1,6 @@
 {
   "id": "aurora-dream",
-  "name": "极光旧梦 · 暖金逆光厚涂光效",
+  "name": "极光旧梦 · 厚涂逆光光效",
   "kind": "style",
   "source_image": "20261225-233606-b7883a99",
   "lora": "impasto",
@@ -15,7 +15,8 @@
     "opening": {
       "character": "二次元厚涂插画，暖金色电影感逆光",
       "wide_scene": "二次元动画电影背景美术",
-      "dark_fantasy": "二次元厚涂插画，暗黑幻想，电影感逆光"
+      "dark_fantasy": "二次元厚涂插画，暗黑幻想，电影感逆光",
+      "frost_crystal": "二次元厚涂插画，冷色电影感逆光"
     },
     "lighting_block": "金色轮廓光勾勒主体边缘，柔和光晕和细小光尘漂浮在空气中，暖琥珀棕色调，丰富光影层次，细腻线稿，厚涂质感",
     "lora_options": {
@@ -35,7 +36,7 @@
         "note": "暗黑幻想黑金镂空纹饰最繁复，偏线稿风"
       }
     },
-    "assembly_rule": "按 opening（人物用 character，大场景用 wide_scene；暗场用 dark_fantasy）+ 新题材主体、动作、环境与画内具体光源出处 + lighting_block（换光效风味时改用对应 variant 的 lighting 与 lora/lora_scale/width/height，并替换其中原样张的光源载体）拼接；不写抽象词「极光旧梦」；总长控制在 512 token 内；按新题材重写 review_prompt。"
+    "assembly_rule": "按 opening（人物用 character，大场景用 wide_scene；暗场用 dark_fantasy；冷色冰晶用 frost_crystal）+ 新题材主体、动作、环境与画内具体光源出处 + lighting_block（换光效风味时改用对应 variant 的 lighting 与 lora/lora_scale/width/height，并替换其中原样张的光源载体）拼接；不写抽象词「极光旧梦」；总长控制在 512 token 内；按新题材重写 review_prompt。"
   },
   "variants": {
     "warm-backlight": {
@@ -69,11 +70,20 @@
         "20261225-235647-1a3ec18d"
       ],
       "lighting": "强烈的红白轮廓光从背后和侧面打来，逆光勾出发丝与头纱的半透明质感，飘落的花瓣和细碎光斑，空气中有烛光与尘埃，深红、黑与冷灰蓝的强烈对比色调，厚涂质感，细腻线稿，华丽细节，电影感构图"
+    },
+    "frost-crystal": {
+      "name": "冷色冰晶 · 银白高调光（冰雪/水晶/奇幻）",
+      "lora": "impasto",
+      "lora_scale": 0.8,
+      "width": 1024,
+      "height": 1280,
+      "source_image": "20261226-025731-d55cf1ed",
+      "lighting": "清冷的银白、冰蓝与淡紫色调，明亮通透的高调光，冰晶枪身折射出细碎高光与圆形光斑，柔和光晕和细小光尘漂浮在空气中，浅景深，厚涂质感，细腻线稿"
     }
   },
   "swap_hints": {
     "换任意题材（默认用法）": "整段替换中间的人物、动作、环境与画内光源载体，保留 style_recipe.opening（人物用 character，大场景用 wide_scene）与 lighting_block、lora/lora_scale，并按新题材重写 review_prompt；不要把基准样张的沙发、酒杯带入新画面。",
-    "换光效风味": "按题材切换 variants 的 warm-backlight / sunbeam-wide / dark-rimlight：采用该档的 lora/lora_scale/width/height，用 lighting 替换 lighting_block，并把其中的光源载体和受光物件（气窗、玻璃屋顶、头纱、花瓣等）换成新题材对应元素；选 dark-rimlight 时 opening 改用 dark_fantasy，不要保留「暖金色」；source_image 仅用于回查原图，不要作为参考图传入。",
+    "换光效风味": "按题材切换 variants 的 warm-backlight / sunbeam-wide / dark-rimlight / frost-crystal：采用该档的 lora/lora_scale/width/height，用 lighting 替换 lighting_block，并把其中的光源载体和受光物件（气窗、玻璃屋顶、头纱、花瓣、冰晶等）换成新题材对应元素；选 dark-rimlight 时 opening 改用 dark_fantasy，不要保留「暖金色」；选 frost-crystal 时 opening 改用 frost_crystal，去掉暖金色和暖琥珀色；source_image 仅用于回查原图，不要作为参考图传入。",
     "换画幅": "调整 width 和 height，单边不超过 2048，面积不超过 4,194,304 像素，同步改提示词里的景别或横竖幅词。",
     "换 LoRA 变体": "在 style_recipe.lora_options 中按线稿干净度或哥特繁复度切换，单次只能选 1 项；dark-rimlight 档的 alt_lora 为 gothic-lines（0.8）。",
     "微调基准样张": "仅要基于沙发少女原图微调时：只改「身后高大气窗洒进浓郁的金色黄昏阳光……散尾葵盆栽。」这一段环境与道具，或只替换「一手举着盛有琥珀色酒液的水晶玻璃杯」这一分句，其余原文保留。"
@@ -84,7 +94,8 @@
     "同一套厚涂与暖金光效词块可以迁移到哥特、机甲、圣剑等题材。",
     "画内必须有明确光源出处（气窗、破玻璃屋顶、花窗或强光从上方洒下），体积光和倒影才立得住。",
     "暗黑场景不要加明亮、清透一类词，会抬亮暗部；清新通透的绿金场景不要加阴沉、昏暗等词。",
-    "预设三档之外也可改时段与主色，例如换成银白月光或红蓝霓虹，但保留轮廓光、柔和光晕与细小光尘的结构。",
+    "预设四档之外也可改时段与主色，例如换成红蓝霓虹或墨绿极光，但保留轮廓光、柔和光晕与细小光尘的结构。",
+    "冷色冰晶档开头改用「冷色电影感逆光」，并去掉暖金色、暖琥珀棕一类词，否则色温会与银白冰蓝冲突。",
     "impasto 0.8 光晕最厚；gothic-lines 0.8 黑金装饰最繁复；anime 0.8 线稿更干净但厚涂光晕减弱。",
     "大场景不用 LoRA 会变成明快玩具感；impasto 0.8 最接近手绘电影背景。",
     "闭眼、举杯和斜倚姿势一次写全，后补约束容易改坏构图。"
