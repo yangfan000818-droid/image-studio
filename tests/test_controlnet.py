@@ -133,8 +133,13 @@ class ControlNetTests(unittest.IsolatedAsyncioTestCase):
         @asynccontextmanager
         async def model_process(args, lock):
             output = Path(args[args.index('--output') + 1])
-            inputs.append(((output.parent / 'source.png').read_bytes(),
-                           args[args.index('--control') + 1].split(':')[-1]))
+            source = (output.parent / 'source.png').read_bytes()
+            preview = await self.client.get(f"/api/jobs/{server.app.state.job['id']}/source.png")
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.headers['content-type'], 'image/png')
+            self.assertEqual(preview.headers['cache-control'], 'no-store')
+            self.assertEqual(preview.content, source)
+            inputs.append((source, args[args.index('--control') + 1].split(':')[-1]))
             Image.new('RGB', (512, 512), 'red').save(output)
             proc = mock.Mock()
             proc.stdin.drain = mock.AsyncMock()
@@ -148,6 +153,11 @@ class ControlNetTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(inputs), 2)
         self.assertEqual(inputs[0], inputs[1])
         self.admit.assert_awaited_once()
+        self.assertIsNone(server.app.state.active_source)
+        self.assertNotIn('has_source', job)
+        self.assertNotIn('has_source', server.app.state.terminal_jobs[job['id']]['job'])
+        for record in server.history():
+            self.assertNotIn('has_source', record)
         self.assertFalse(list(self.output.rglob('source.png')))
         self.assertFalse(list(self.output.rglob('union')))
 
@@ -173,10 +183,64 @@ class ControlNetTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(server, 'model_process') as process:
             ident = await self.submit()
             await asyncio.wait_for(started.wait(), 2)
+            preview = await self.client.get(f'/api/jobs/{ident}/source.png')
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.headers['content-type'], 'image/png')
+            self.assertEqual(preview.headers['cache-control'], 'no-store')
             response = await asyncio.wait_for(self.client.post('/api/cancel/' + ident), 1)
         self.assertEqual(response.json()['state'], 'cancelled')
+        self.assertEqual((await self.client.get(f'/api/jobs/{ident}/source.png')).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+        self.assertNotIn('has_source', response.json())
+        self.assertNotIn('has_source', server.app.state.terminal_jobs[ident]['job'])
         process.assert_not_called()
         self.assertEqual(list(self.output.iterdir()), [])
+
+    async def test_canny_queued_snapshot_and_active_source_preview(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        @asynccontextmanager
+        async def model_process(args, lock):
+            started.set()
+            await release.wait()
+            output = Path(args[args.index('--output') + 1])
+            Image.new('RGB', (512, 512), 'red').save(output)
+            proc = mock.Mock()
+            proc.stdin.drain = mock.AsyncMock()
+            proc.stdout.read = mock.AsyncMock(return_value=b'')
+            proc.wait = mock.AsyncMock(return_value=0)
+            yield proc
+
+        with mock.patch.object(server, 'model_process', model_process):
+            response = await self.client.post('/api/generate', json=self.payload)
+            self.assertEqual(response.status_code, 202, response.text)
+            initial = response.json()
+            self.assertEqual((initial['state'], initial['mode']), ('queued', 'controlnet'))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                status_job = (await self.client.get('/api/status')).json()['job']
+                self.assertTrue(status_job['has_source'])
+                preview = await self.client.get(f"/api/jobs/{initial['id']}/source.png")
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.headers['content-type'], 'image/png')
+                self.assertEqual(preview.headers['cache-control'], 'no-store')
+                with Image.open(io.BytesIO(preview.content)) as image:
+                    self.assertEqual((image.format, image.size), ('PNG', (512, 512)))
+                for invalid in ('invalid', server.new_job_id()):
+                    self.assertEqual((await self.client.get(
+                        f'/api/jobs/{invalid}/source.png')).status_code, 404)
+            finally:
+                release.set()
+                await asyncio.wait_for(server.app.state.worker, 3)
+        done = await self.completed(initial['id'])
+        self.assertEqual((done['state'], done['mode']), ('done', 'controlnet'))
+        self.assertEqual((await self.client.get(f"/api/jobs/{initial['id']}/source.png")).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+        self.assertNotIn('has_source', done)
+        records = {item['id']: item for item in server.history()}
+        self.assertNotIn('has_source', records[initial['id']])
+        self.assertFalse(list(self.output.rglob('source.png')))
 
     async def test_cancel_keeps_lock_until_control_process_cleanup(self):
         started = asyncio.Event()

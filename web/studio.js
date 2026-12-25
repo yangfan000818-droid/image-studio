@@ -1,8 +1,9 @@
 import {
   MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
   renderMode, renderBlock, renderPreviewView, generationPayload, showsHiddenHistory, groupHistory,
-  outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes
-} from './workflow.mjs?v=7'
+  outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
+  stepZoom, fitBox, sharedJobSummary
+} from './workflow.mjs?v=8'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -45,12 +46,46 @@ const clearDialog = el('#confirm-clear')
 const lightbox = el('#lightbox')
 const galleryModal = el('#gallery-modal')
 const modalImage = el('#modal-image')
+const modalStage = galleryModal.querySelector('.gallery-modal-stage')
+const modalZoomOutButton = el('#modal-zoom-out')
+const modalZoomResetButton = el('#modal-zoom-reset')
+const modalZoomInButton = el('#modal-zoom-in')
 const modalPrevButton = el('#modal-prev')
 const modalNextButton = el('#modal-next')
 const modalCloseButton = el('#modal-close')
 const modalUseAsSourceButton = el('#modal-use-as-source')
 const modalReuseButton = el('#modal-reuse')
 const modalDownload = el('#modal-download')
+const sharedJobView = el('#shared-job-view')
+const sharedOrigin = el('#shared-origin')
+const sharedAttempt = el('#shared-attempt')
+const sharedCopyPromptButton = el('#shared-copy-prompt')
+const sharedModes = el('#shared-modes')
+const sharedModeItems = [...sharedModes.querySelectorAll('[data-shared-mode]')]
+const sharedVisionBadge = el('#shared-vision-badge')
+const sharedModeLabel = el('#shared-mode-label')
+const sharedSourceThumbButton = el('#shared-source-thumb-btn')
+const sharedSourceThumb = el('#shared-source-thumb')
+const sharedSourceMeta = el('#shared-source-meta')
+const sharedStrengthRow = el('#shared-strength-row')
+const sharedStrengthLabel = el('#shared-strength-label')
+const sharedStrengthValue = el('#shared-strength-value')
+const sharedPromptTitle = el('#shared-prompt-title')
+const sharedPrompt = el('#shared-prompt')
+const sharedEffectiveBox = el('#shared-effective-box')
+const sharedEffectivePrompt = el('#shared-effective-prompt')
+const sharedRenderPanel = el('#shared-render-panel')
+const sharedSize = el('#shared-size')
+const sharedSteps = el('#shared-steps')
+const sharedSeed = el('#shared-seed')
+const sharedLora = el('#shared-lora')
+const sharedGroupRow = el('#shared-group-row')
+const sharedGroup = el('#shared-group')
+const sharedHiddenRow = el('#shared-hidden-row')
+const sharedReviewPanel = el('#shared-review-panel')
+const sharedReviewState = el('#shared-review-state')
+const sharedReviewDetail = el('#shared-review-detail')
+const sharedFirstNote = el('#shared-first-note')
 const canvas = el('#canvas')
 const referenceFrame = el('#reference-frame')
 const cropFrame = el('#crop-frame')
@@ -87,6 +122,12 @@ const nodeTargets = {
   render: ['#render-panel', '#size'],
   review: ['#review-panel', '#review']
 }
+const sharedNodeTargets = {
+  source: '#shared-source-panel',
+  prompt: '#shared-prompt-panel',
+  render: '#shared-render-panel',
+  review: '#shared-review-panel'
+}
 
 let mode = 'text'
 let modeChosen = false
@@ -121,6 +162,18 @@ let sessionHiddenResult
 let modalRecord
 let modalOpener
 let modalActionFocus = false
+let modalZoom = 1
+let modalZoomRecordId
+let modalZoomPending = false
+let modalZoomAnchor
+let modalPan
+let modalWheelDelta = 0
+let modalWheelTimer
+let sharedSourceUrl = ''
+let sharedSourceFailed = ''
+let sharedPromptCopy = ''
+let sharedCopyTimer
+let observingExternalJob = false
 let marked
 let wantedResult
 let currentThumb
@@ -398,8 +451,194 @@ function showCanvasResult(record, openReport = false) {
   updateControls()
 }
 
+function observingExternal() {
+  return Boolean(isActive(run?.job) && !run.local)
+}
+
+function resetSharedCopyLabel() {
+  clearTimeout(sharedCopyTimer)
+  sharedCopyTimer = undefined
+  text(sharedCopyPromptButton, '复制提示词')
+}
+
+function updateSharedSourceThumb(summary) {
+  const url = summary.sourceUrl
+  if (!url) {
+    if (sharedSourceUrl) {
+      sharedSourceUrl = ''
+      sharedSourceThumb.removeAttribute('src')
+    }
+    sharedSourceFailed = ''
+    sharedSourceThumbButton.hidden = true
+    return
+  }
+  if (url !== sharedSourceUrl) {
+    sharedSourceUrl = url
+    sharedSourceFailed = ''
+    sharedSourceThumb.src = url
+  }
+  sharedSourceThumbButton.hidden = sharedSourceFailed === url
+}
+
+function updateSharedJob() {
+  const observing = observingExternal()
+  if (sharedJobView.hidden === observing) sharedJobView.hidden = !observing
+  if (form.hidden !== observing) form.hidden = observing
+  if (!observing) {
+    if (observingExternalJob) controlsBody.scrollTop = 0
+    observingExternalJob = false
+    if (sharedSourceUrl) {
+      sharedSourceUrl = ''
+      sharedSourceThumb.removeAttribute('src')
+    }
+    sharedSourceFailed = ''
+    sharedSourceThumbButton.hidden = true
+    sharedPromptCopy = ''
+    if (sharedCopyTimer) resetSharedCopyLabel()
+    sharedEffectiveBox.open = false
+    return
+  }
+  if (!observingExternalJob) controlsBody.scrollTop = 0
+  observingExternalJob = true
+  const summary = sharedJobSummary(run.job, loras)
+  sharedPromptCopy = summary.prompt
+  text(sharedOrigin, summary.origin)
+  sharedOrigin.classList.toggle('pi', summary.isPi)
+  sharedAttempt.hidden = summary.attempt !== 2
+  sharedCopyPromptButton.hidden = !summary.prompt
+  if (!sharedCopyTimer) text(sharedCopyPromptButton, '复制提示词')
+  sharedModes.hidden = summary.isVision
+  sharedVisionBadge.hidden = !summary.isVision
+  if (summary.isVision) text(sharedModeLabel, summary.modeLabel)
+  for (const item of sharedModeItems) {
+    const current = !summary.isVision && item.dataset.sharedMode === summary.modeKey
+    item.classList.toggle('is-current', current)
+    if (current) item.setAttribute('aria-current', 'true')
+    else item.removeAttribute('aria-current')
+  }
+  updateSharedSourceThumb(summary)
+  text(sharedSourceMeta, summary.sourceMeta)
+  const hasStrength = summary.strengthLabel !== null
+  sharedStrengthRow.hidden = !hasStrength
+  if (hasStrength) {
+    text(sharedStrengthLabel, summary.strengthLabel)
+    text(sharedStrengthValue, summary.strengthValue)
+  }
+  text(sharedPromptTitle, summary.promptTitle)
+  text(sharedPrompt, summary.prompt)
+  sharedEffectiveBox.hidden = !summary.effectivePrompt
+  if (summary.effectivePrompt) text(sharedEffectivePrompt, summary.effectivePrompt)
+  else {
+    text(sharedEffectivePrompt, '')
+    sharedEffectiveBox.open = false
+  }
+  sharedRenderPanel.hidden = summary.isVision
+  if (!summary.isVision) {
+    text(sharedSize, summary.sizeText || '—')
+    text(sharedSteps, summary.stepsText || '—')
+    text(sharedSeed, summary.seedText)
+    text(sharedLora, summary.loraText)
+    sharedGroupRow.hidden = !summary.group
+    text(sharedGroup, summary.group)
+    sharedHiddenRow.hidden = !summary.hidden
+  }
+  sharedReviewPanel.hidden = summary.isVision
+  if (!summary.isVision) {
+    text(sharedReviewState, summary.reviewEnabled ? '已开启' : '未开启')
+    sharedReviewState.classList.toggle('is-on', summary.reviewEnabled)
+    text(sharedReviewDetail, summary.reviewDetail)
+    sharedFirstNote.hidden = !summary.firstSummary
+    text(sharedFirstNote, summary.firstSummary)
+  }
+}
+
+const MODAL_MAX_ZOOM = 4
+function clampModalZoom(value) {
+  return Math.min(MODAL_MAX_ZOOM, Math.max(1, Number.isFinite(value) ? value : 1))
+}
+function syncModalZoomControls(zoom = modalZoom) {
+  modalZoomOutButton.disabled = zoom <= 1
+  modalZoomResetButton.disabled = zoom <= 1
+  modalZoomInButton.disabled = zoom >= MODAL_MAX_ZOOM
+  text(modalZoomResetButton, Math.round(zoom * 100) + '%')
+}
+function modalStageInnerSize() {
+  const rect = modalStage.getBoundingClientRect()
+  const style = getComputedStyle(modalStage)
+  const px = value => parseFloat(value) || 0
+  return {
+    width: Math.max(0, rect.width - px(style.paddingLeft) - px(style.paddingRight) - px(style.borderLeftWidth) - px(style.borderRightWidth)),
+    height: Math.max(0, rect.height - px(style.paddingTop) - px(style.paddingBottom) - px(style.borderTopWidth) - px(style.borderBottomWidth))
+  }
+}
+function resetModalPan() {
+  const pan = modalPan
+  modalPan = undefined
+  if (pan && modalStage.hasPointerCapture?.(pan.pointerId)) {
+    try { modalStage.releasePointerCapture(pan.pointerId) } catch { /* already released */ }
+  }
+  modalStage.classList.remove('is-panning')
+}
+function resetModalWheel() {
+  modalWheelDelta = 0
+  clearTimeout(modalWheelTimer)
+  modalWheelTimer = undefined
+}
+function applyModalZoom(nextZoom, { anchorX, anchorY } = {}) {
+  const zoom = clampModalZoom(nextZoom)
+  modalZoom = zoom
+  syncModalZoomControls(zoom)
+  resetModalPan()
+  if (zoom === 1) {
+    modalZoomPending = false
+    modalZoomAnchor = undefined
+    resetModalWheel()
+    modalStage.classList.remove('is-zoomed', 'is-panning')
+    modalImage.style.removeProperty('width')
+    modalImage.style.removeProperty('height')
+    modalStage.scrollLeft = 0
+    modalStage.scrollTop = 0
+    return
+  }
+  const naturalWidth = modalImage.naturalWidth
+  const naturalHeight = modalImage.naturalHeight
+  const inner = modalStageInnerSize()
+  const base = naturalWidth && naturalHeight && modalImage.complete ?
+    fitBox(naturalWidth, naturalHeight, inner.width, inner.height) : undefined
+  if (!base) {
+    modalZoomPending = true
+    modalZoomAnchor = { anchorX, anchorY }
+    return
+  }
+  modalZoomPending = false
+  modalZoomAnchor = undefined
+  const stageRect = modalStage.getBoundingClientRect()
+  const pointX = Number.isFinite(anchorX) ? anchorX : stageRect.left + modalStage.clientLeft + modalStage.clientWidth / 2
+  const pointY = Number.isFinite(anchorY) ? anchorY : stageRect.top + modalStage.clientTop + modalStage.clientHeight / 2
+  const before = modalImage.getBoundingClientRect()
+  const ratioX = before.width > 0 ? Math.min(1, Math.max(0, (pointX - before.left) / before.width)) : 0.5
+  const ratioY = before.height > 0 ? Math.min(1, Math.max(0, (pointY - before.top) / before.height)) : 0.5
+  modalStage.classList.add('is-zoomed')
+  modalImage.style.width = (base.width * zoom) + 'px'
+  modalImage.style.height = (base.height * zoom) + 'px'
+  const after = modalImage.getBoundingClientRect()
+  if (after.width > 0) {
+    modalStage.scrollLeft += after.left + ratioX * after.width - pointX
+    modalStage.scrollTop += after.top + ratioY * after.height - pointY
+  }
+}
+function resetModalZoom() {
+  modalZoomPending = false
+  modalZoomAnchor = undefined
+  applyModalZoom(1)
+}
+
 function renderGalleryModal(record) {
   modalRecord = record
+  if (modalZoomRecordId !== record.id) {
+    modalZoomRecordId = record.id
+    resetModalZoom()
+  }
   const ids = [...historyRecords.keys()]
   const index = ids.indexOf(record.id)
   const src = '/images/' + record.id + '/image.png'
@@ -437,6 +676,8 @@ function closeGalleryModal({ preserveFocus = false } = {}) {
 
 function cleanupGalleryModal() {
   modalRecord = undefined
+  modalZoomRecordId = undefined
+  resetModalZoom()
   modalImage.removeAttribute('src')
   modalDownload.removeAttribute('href')
   const shouldRestore = !modalActionFocus && modalOpener?.isConnected
@@ -817,6 +1058,7 @@ function updateWorkflow() {
 function updateUI() {
   updateControls()
   updateWorkflow()
+  updateSharedJob()
   syncPreview()
 }
 function editDraft(message = '') {
@@ -1138,8 +1380,98 @@ modalReuseButton.onclick = () => {
 modalPrevButton.onclick = () => stepGalleryModal(-1)
 modalNextButton.onclick = () => stepGalleryModal(1)
 modalCloseButton.onclick = () => closeGalleryModal()
+modalZoomInButton.onclick = () => applyModalZoom(stepZoom(modalZoom, 1))
+modalZoomOutButton.onclick = () => applyModalZoom(stepZoom(modalZoom, -1))
+modalZoomResetButton.onclick = () => applyModalZoom(1)
+// Listening on the stage keeps double-click working after pointer capture retargets clicks.
+modalStage.addEventListener('dblclick', event => {
+  if (!galleryModal.open) return
+  event.preventDefault()
+  applyModalZoom(modalZoom > 1 ? 1 : 2, { anchorX: event.clientX, anchorY: event.clientY })
+})
+modalImage.onload = () => {
+  if (!modalZoomPending) return
+  const anchor = modalZoomAnchor
+  modalZoomPending = false
+  modalZoomAnchor = undefined
+  applyModalZoom(modalZoom, anchor)
+}
+modalImage.onerror = () => {
+  modalZoomPending = false
+  modalZoomAnchor = undefined
+}
+modalStage.addEventListener('pointerdown', event => {
+  if (!galleryModal.open || modalZoom <= 1 || event.button !== 0) return
+  if (event.target instanceof Element && event.target.closest('button, a, input, select, textarea, summary')) return
+  modalPan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: modalStage.scrollLeft, top: modalStage.scrollTop }
+  try { modalStage.setPointerCapture(event.pointerId) } catch { /* pointer capture unavailable */ }
+  modalStage.classList.add('is-panning')
+})
+modalStage.addEventListener('pointermove', event => {
+  if (!modalPan || event.pointerId !== modalPan.pointerId) return
+  modalStage.scrollLeft = modalPan.left - (event.clientX - modalPan.x)
+  modalStage.scrollTop = modalPan.top - (event.clientY - modalPan.y)
+})
+function endModalPan(event) {
+  const pan = modalPan
+  if (!pan || (event?.pointerId !== undefined && event.pointerId !== pan.pointerId)) return
+  modalPan = undefined
+  if (modalStage.hasPointerCapture?.(pan.pointerId)) {
+    try { modalStage.releasePointerCapture(pan.pointerId) } catch { /* already released */ }
+  }
+  modalStage.classList.remove('is-panning')
+}
+modalStage.addEventListener('pointerup', endModalPan)
+modalStage.addEventListener('pointercancel', endModalPan)
+modalStage.addEventListener('lostpointercapture', endModalPan)
+modalStage.addEventListener('wheel', event => {
+  if (!galleryModal.open || !event.ctrlKey) return
+  event.preventDefault()
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1
+  const delta = event.deltaY * unit
+  if (!delta) return
+  if (Math.sign(delta) !== Math.sign(modalWheelDelta)) modalWheelDelta = 0
+  modalWheelDelta += delta
+  clearTimeout(modalWheelTimer)
+  modalWheelTimer = setTimeout(() => { modalWheelDelta = 0; modalWheelTimer = undefined }, 240)
+  if (Math.abs(modalWheelDelta) < 40) return
+  const next = stepZoom(modalZoom, modalWheelDelta < 0 ? 1 : -1)
+  modalWheelDelta = 0
+  if (next !== modalZoom) applyModalZoom(next, { anchorX: event.clientX, anchorY: event.clientY })
+}, { passive: false })
+window.addEventListener('resize', () => {
+  if (galleryModal.open && modalZoom > 1) applyModalZoom(modalZoom)
+})
 galleryModal.onclick = event => { if (event.target === galleryModal) closeGalleryModal() }
 galleryModal.addEventListener('close', cleanupGalleryModal)
+
+sharedCopyPromptButton.onclick = async () => {
+  const value = sharedPromptCopy
+  if (!value) return
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+    await navigator.clipboard.writeText(value)
+    text(sharedCopyPromptButton, '已复制')
+  } catch {
+    text(sharedCopyPromptButton, '复制失败')
+  }
+  clearTimeout(sharedCopyTimer)
+  sharedCopyTimer = setTimeout(() => {
+    sharedCopyTimer = undefined
+    text(sharedCopyPromptButton, '复制提示词')
+  }, 1400)
+}
+sharedSourceThumb.onerror = () => {
+  if (!sharedSourceUrl || sharedSourceThumb.getAttribute('src') !== sharedSourceUrl) return
+  sharedSourceFailed = sharedSourceUrl
+  sharedSourceThumbButton.hidden = true
+}
+sharedSourceThumbButton.onclick = () => {
+  if (!sharedSourceUrl) return
+  const image = lightbox.querySelector('img')
+  if (image.getAttribute('src') !== sharedSourceUrl) image.src = sharedSourceUrl
+  if (!lightbox.open) lightbox.showModal()
+}
 
 sourceField.onchange = event => {
   const file = event.target.files?.[0]
@@ -1224,7 +1556,8 @@ for (const [key, [sectionSelector, controlSelector]] of Object.entries(nodeTarge
   if (!link) continue
   link.onclick = event => {
     event.preventDefault()
-    focusSection(sectionSelector, controlSelector)
+    if (observingExternal()) focusSection(sharedNodeTargets[key])
+    else focusSection(sectionSelector, controlSelector)
   }
 }
 el('.brand').onclick = event => {
@@ -1290,13 +1623,32 @@ document.addEventListener('paste', event => {
   void loadSourceFile(imageFile, imageFile.name || `粘贴参考图.${ext}`, { switchFromText: true })
 })
 
-// Global keyboard navigation: Escape & gallery modal ArrowLeft/ArrowRight
+// Global keyboard navigation: gallery modal navigation/zoom and Escape
+function isTextField(target) {
+  if (!(target instanceof Element)) return false
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true
+  if (target instanceof HTMLInputElement) {
+    return !['checkbox', 'radio', 'range', 'button', 'submit', 'reset', 'file', 'color', 'hidden'].includes(target.type)
+  }
+  return target.isContentEditable
+}
 document.addEventListener('keydown', event => {
   if (lightbox.open || clearDialog.open || groupDialog.open) return
   if (galleryModal.open) {
-    if ((event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-    event.preventDefault()
-    stepGalleryModal(event.key === 'ArrowRight' ? 1 : -1)
+    if (event.metaKey || event.ctrlKey || event.altKey) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (event.shiftKey) return
+      event.preventDefault()
+      stepGalleryModal(event.key === 'ArrowRight' ? 1 : -1)
+      return
+    }
+    if (event.key === '+' || event.key === '=' || event.key === '-' || event.key === '0') {
+      if (isTextField(event.target)) return
+      event.preventDefault()
+      const next = event.key === '-' ? stepZoom(modalZoom, -1) :
+        event.key === '0' ? 1 : stepZoom(modalZoom, 1)
+      if (next !== modalZoom) applyModalZoom(next)
+    }
     return
   }
   if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -1408,5 +1760,6 @@ chooseRatio('16:9')
 rangeValue('#image-strength', '#strength-value')
 rangeValue('#control-strength', '#control-value')
 syncRange(loraScale)
+syncModalZoomControls(1)
 updateUI()
 requestPoll()

@@ -859,8 +859,12 @@ def save_image(folder, job):
         image.thumbnail((320, 320))
         image.convert('RGB').save(folder / 'thumb.jpg', quality=90)
     (folder / 'source.png').unlink(missing_ok=True)
+    active = getattr(app.state, 'active_source', None)
+    if active and active[1] == folder / 'source.png':
+        app.state.active_source = None
+        job.pop('has_source', None)
     record = {key: value for key, value in job.items()
-              if key not in ('progress_step', 'progress_steps', 'first', 'result_id')}
+              if key not in ('progress_step', 'progress_steps', 'first', 'result_id', 'has_source')}
     record.update(state='done', step=job['steps'], id=job.get('result_id', job['id']))
     (folder / 'params.json').write_text(json.dumps(record, ensure_ascii=False, indent=2))
     folder.rename(OUTPUT / record['id'])
@@ -1157,6 +1161,18 @@ async def render_attempt(job, folder, lock):
     app.state.history_revision += 1
 
 
+def _clear_active_source(job_id):
+    active = getattr(app.state, 'active_source', None)
+    if active and active[0] == job_id:
+        app.state.active_source = None
+
+
+def _finish_job(job):
+    _clear_active_source(job['id'])
+    job.pop('has_source', None)
+    remember_terminal_job(job)
+
+
 async def generate(job, source_data=None, retry=None):
     try:
         with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='.generating-') as folder:
@@ -1171,6 +1187,8 @@ async def generate(job, source_data=None, retry=None):
                     raise asyncio.CancelledError
                 job['source_width'], job['source_height'] = source_size
                 job['mode'] = 'controlnet' if control_size is not None else 'image-to-image'
+                job['has_source'] = True
+                app.state.active_source = (job['id'], folder / 'source.png')
                 source_data = None
             else:
                 job['mode'] = 'text-to-image'
@@ -1187,6 +1205,7 @@ async def generate(job, source_data=None, retry=None):
                         os.link(folder / 'source.png', extra / 'source.png')
                     second = dict(job, retry_of=job['id'])
                     second.pop('effective_prompt', None)
+                    second.pop('has_source', None)
                     second.update(retry)
                     await render_attempt(job, folder, lock)
                     if not needs_retry(job):
@@ -1194,6 +1213,9 @@ async def generate(job, source_data=None, retry=None):
                     first = {key: job[key] for key in ('id', 'vision', 'color_percent') if key in job}
                     job.clear()
                     job.update(second, result_id=new_job_id(), first=first, attempt=2)
+                    if (extra / 'source.png').is_file():
+                        job['has_source'] = True
+                        app.state.active_source = (job['id'], extra / 'source.png')
                     try:
                         await render_attempt(job, extra, lock)
                     except Exception:
@@ -1202,32 +1224,35 @@ async def generate(job, source_data=None, retry=None):
                     finally:
                         if job['state'] != 'done':
                             job.pop('result_id', None)
-                    remember_terminal_job(job)
+                    _finish_job(job)
     except asyncio.CancelledError:
         job['state'] = 'cancelled'
-        remember_terminal_job(job)
+        _finish_job(job)
         raise
     except SourceImageError as exc:
         job.update(state='error', message=str(exc))
-        remember_terminal_job(job)
+        _finish_job(job)
     except AdmissionUnavailable:
         job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
-        remember_terminal_job(job)
+        _finish_job(job)
     except HandoffConfigError as exc:
         job.update(state='error', message=str(exc))
-        remember_terminal_job(job)
+        _finish_job(job)
     except LoraError as exc:
         logging.error('LoRA preparation failed: %s', exc)
         job.update(state='error', message=str(exc))
-        remember_terminal_job(job)
+        _finish_job(job)
     except controlnet.WeightsError as exc:
         logging.warning('ControlNet weight check failed: %s', exc)
         job.update(state='error', message='Canny ControlNet 权重校验失败，请重新核对本地模型。')
-        remember_terminal_job(job)
+        _finish_job(job)
     except Exception:
         logging.exception('Image generation failed')
         job.update(state='error', message='无法安全取得模型内存，或生图失败。请检查 oMLX 状态和运行日志。')
-        remember_terminal_job(job)
+        _finish_job(job)
+    finally:
+        _clear_active_source(job['id'])
+        job.pop('has_source', None)
 
 
 async def analyze(job, request):
@@ -1237,12 +1262,17 @@ async def analyze(job, request):
                 job['state'] = 'preparing'
                 decode = asyncio.create_task(asyncio.to_thread(
                     decode_source_image, request.image_data, Path(folder)))
-                _, cancelled = await await_task_with_cancel(decode)
+                source_size, cancelled = await await_task_with_cancel(decode)
                 if cancelled:
                     raise asyncio.CancelledError
+                job['source_width'], job['source_height'] = source_size
                 path = Path(folder) / 'source.png'
+                job['has_source'] = True
+                app.state.active_source = (job['id'], path)
             else:
                 path = image_path(request.image_id, 'image.png')
+                job['has_source'] = True
+                app.state.active_source = (job['id'], path)
             with render_lock_file() as lock:
                 await acquire_render_lock(lock, job)
                 job['state'] = 'reviewing'
@@ -1266,6 +1296,8 @@ async def analyze(job, request):
         logging.warning('Vision task failed (job=%s, type=%s)', job.get('id'), type(exc).__name__)
         job.update(state='error', message='看图失败，请检查视觉模型和内存交接状态。')
     finally:
+        _clear_active_source(job['id'])
+        job.pop('has_source', None)
         remember_terminal_job(job)
 
 
@@ -1285,6 +1317,7 @@ async def lifespan(app):
     app.state.clearing = False
     app.state.history_revision = 0
     app.state.job = None
+    app.state.active_source = None
     app.state.control_lock = asyncio.Lock()
     app.state.preview_running = False
     app.state.pending_cancellations = {}
@@ -1456,6 +1489,20 @@ async def job_status(image_id: str):
     raise HTTPException(404, '找不到该任务')
 
 
+@app.get('/api/jobs/{image_id}/source.png')
+def active_job_source(image_id: str):
+    if not ID_PATTERN.fullmatch(image_id):
+        raise HTTPException(404)
+    job = app.state.job
+    worker = app.state.worker
+    active = getattr(app.state, 'active_source', None)
+    if worker and not worker.done() and job and job['id'] == image_id and active and active[0] == image_id:
+        path = active[1]
+        if not path.is_symlink() and not path.parent.is_symlink() and path.is_file():
+            return FileResponse(path, media_type='image/png')
+    raise HTTPException(404)
+
+
 def require_idle():
     if app.state.clearing:
         raise HTTPException(409, '正在清除历史')
@@ -1531,7 +1578,10 @@ async def start_vision(request: VisionRequest):
         if request.image_id:
             image_path(request.image_id, 'image.png')
         job = dict(id=new_job_id(), state='queued', mode='vision', client_id=request.client_id,
-                   created=int(time.time()), model=vision.MODEL)
+                   created=int(time.time()), model=vision.MODEL,
+                   review=request.review, question=request.question)
+        if request.image_id:
+            job['source_image_id'] = request.image_id
         app.state.job = job
         app.state.worker = asyncio.create_task(analyze(job, request))
         return job
@@ -1564,7 +1614,13 @@ async def start(settings: Settings):
     if submission['cancelled']:
         raise HTTPException(409, '任务已取消')
     private = {'image_data', 'lora', 'lora_scale', 'retry_prompt'}
-    job = dict(id=new_job_id(), state='queued', step=0, created=int(time.time()),
+    if settings.control == 'canny':
+        mode = 'controlnet'
+    elif settings.image_data is not None:
+        mode = 'image-to-image'
+    else:
+        mode = 'text-to-image'
+    job = dict(id=new_job_id(), state='queued', step=0, created=int(time.time()), mode=mode,
                **settings.model_dump(exclude=private, exclude_none=True),
                **lora_fields)
     if settings.control == 'canny':

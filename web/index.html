@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Z-Image Studio</title>
-  <link rel="stylesheet" href="/studio.css?v=23">
-  <script type="module" src="/studio.js?v=46"></script>
+  <link rel="stylesheet" href="/studio.css?v=24">
+  <script type="module" src="/studio.js?v=47"></script>
 </head>
 <body>
 <header class="topbar" id="top">
@@ -148,6 +148,73 @@
             </section>
           </fieldset>
         </form>
+        <div id="shared-job-view" class="shared-job-view" hidden aria-label="当前外部任务参数（只读）">
+          <div class="shared-job-banner">
+            <span class="chip shared-origin" id="shared-origin">外部任务</span>
+            <span class="shared-live">实时参数 · 只读</span>
+            <span class="chip shared-attempt" id="shared-attempt" hidden>补画 1/1</span>
+            <button type="button" class="flat" id="shared-copy-prompt" hidden>复制提示词</button>
+          </div>
+          <section class="form-section shared-section" id="shared-source-panel" aria-labelledby="shared-source-title" tabindex="-1">
+            <div class="section-heading">
+              <span class="section-index" aria-hidden="true">01</span>
+              <h2 id="shared-source-title">模式与参考图</h2>
+            </div>
+            <div class="shared-modes" id="shared-modes" role="group" aria-label="任务模式">
+              <span class="shared-mode" data-shared-mode="text">文生图</span>
+              <span class="shared-mode" data-shared-mode="edit">普通图生图</span>
+              <span class="shared-mode" data-shared-mode="canny">Canny 控轮廓</span>
+            </div>
+            <div class="shared-vision-badge" id="shared-vision-badge" hidden>
+              <span class="chip" id="shared-mode-label"></span>
+              <span class="hint">视觉任务不生成图片</span>
+            </div>
+            <div class="shared-source-row">
+              <button type="button" class="shared-source-thumb-btn" id="shared-source-thumb-btn" aria-label="查看参考图" title="查看参考图" hidden>
+                <img id="shared-source-thumb" alt="参考图缩略图">
+              </button>
+              <span id="shared-source-meta"></span>
+            </div>
+            <div class="shared-strength" id="shared-strength-row" hidden>
+              <span class="shared-strength-label" id="shared-strength-label"></span>
+              <span class="shared-strength-value" id="shared-strength-value"></span>
+            </div>
+          </section>
+          <section class="form-section shared-section" id="shared-prompt-panel" aria-labelledby="shared-prompt-title" tabindex="-1">
+            <div class="section-heading">
+              <span class="section-index" aria-hidden="true">02</span>
+              <h2 id="shared-prompt-title">提示词</h2>
+            </div>
+            <div class="shared-prompt-text" id="shared-prompt"></div>
+            <details class="shared-effective" id="shared-effective-box" hidden>
+              <summary>含触发词的实际提示词</summary>
+              <div id="shared-effective-prompt"></div>
+            </details>
+          </section>
+          <section class="form-section shared-section" id="shared-render-panel" aria-labelledby="shared-render-title" tabindex="-1">
+            <div class="section-heading">
+              <span class="section-index" aria-hidden="true">03</span>
+              <h2 id="shared-render-title">生成设置</h2>
+            </div>
+            <dl class="shared-params">
+              <div class="shared-param"><dt>尺寸</dt><dd id="shared-size"></dd></div>
+              <div class="shared-param"><dt>步数</dt><dd id="shared-steps"></dd></div>
+              <div class="shared-param"><dt>种子</dt><dd id="shared-seed"></dd></div>
+              <div class="shared-param shared-param-wide"><dt>风格 LoRA</dt><dd id="shared-lora"></dd></div>
+              <div class="shared-param shared-param-wide" id="shared-group-row" hidden><dt>分组</dt><dd id="shared-group"></dd></div>
+              <div class="shared-param" id="shared-hidden-row" hidden><dt>图库</dt><dd><span class="chip" id="shared-hidden">本轮隐藏</span></dd></div>
+            </dl>
+          </section>
+          <section class="form-section shared-section" id="shared-review-panel" aria-labelledby="shared-review-title" tabindex="-1">
+            <div class="section-heading">
+              <span class="section-index" aria-hidden="true">04</span>
+              <h2 id="shared-review-title">成图复核</h2>
+              <span class="chip end" id="shared-review-state"></span>
+            </div>
+            <p class="hint" id="shared-review-detail"></p>
+            <p class="hint" id="shared-first-note" hidden></p>
+          </section>
+        </div>
       </div>
 
       <div class="run-strip">
@@ -237,13 +304,18 @@
         <span class="chip" id="modal-index"></span>
       </div>
       <div class="gallery-modal-nav">
+        <div class="modal-zoom" role="group" aria-label="图片缩放">
+          <button type="button" class="flat" id="modal-zoom-out" aria-label="缩小" title="缩小 (-)">−</button>
+          <button type="button" class="flat" id="modal-zoom-reset" aria-label="重置为适应窗口" title="重置缩放 (0)">100%</button>
+          <button type="button" class="flat" id="modal-zoom-in" aria-label="放大" title="放大 (+)">+</button>
+        </div>
         <button type="button" class="flat" id="modal-prev" aria-label="上一张" title="上一张 (←)">‹ 上一张</button>
         <button type="button" class="flat" id="modal-next" aria-label="下一张" title="下一张 (→)">下一张 ›</button>
         <button type="button" class="modal-close" id="modal-close" aria-label="关闭图库预览">×</button>
       </div>
     </header>
     <div class="gallery-modal-stage">
-      <img id="modal-image" alt="图库原图预览">
+      <img id="modal-image" alt="图库原图预览" draggable="false">
     </div>
     <footer class="gallery-modal-foot">
       <div class="gallery-modal-meta">

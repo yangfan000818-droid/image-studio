@@ -86,6 +86,11 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         async def review(path, question, structured, lock):
             with server.render_lock_file() as probe, self.assertRaises(BlockingIOError):
                 fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            preview = await self.client.get(f"/api/jobs/{server.app.state.job['id']}/source.png")
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.headers['content-type'], 'image/png')
+            self.assertEqual(preview.headers['cache-control'], 'no-store')
+            self.assertEqual(preview.content, (path.parent / 'source.png').read_bytes())
             reviews.append((question, structured, lock, path.is_file()))
             return {'verdict': 'fail', 'evidence': 'missing cup', 'fix': 'add cup'}
 
@@ -111,6 +116,11 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(records[job['result_id']]['retry_of'], job['id'])
         self.assertEqual(records[job['result_id']]['prompt'], 'another cup')
         self.assertEqual(job['first']['vision']['verdict'], 'fail')
+        self.assertIsNone(server.app.state.active_source)
+        self.assertNotIn('has_source', job)
+        for record in records.values():
+            self.assertNotIn('has_source', record)
+        self.assertNotIn('has_source', server.app.state.terminal_jobs[job['id']]['job'])
         server.app.state.job = None
         self.assertEqual((await server.job_status(job['id']))['result_id'], job['result_id'])
 
@@ -217,6 +227,163 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.render.assert_not_called()
         self.assertEqual(server.history(), [])
 
+    async def test_generate_snapshots_mode_immediately(self):
+        for fields, expected in (({}, 'text-to-image'),
+                                 ({'image_data': source_image()}, 'image-to-image')):
+            with self.subTest(mode=expected):
+                response = await self.client.post('/api/generate', json={
+                    'width': 512, 'height': 512, 'prompt': 'original', **fields})
+                self.assertEqual(response.status_code, 202)
+                job = response.json()
+                self.assertEqual((job['state'], job['mode']), ('queued', expected))
+                await server.app.state.worker
+
+    async def test_active_source_preview_for_image_to_image(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def draw(job, folder, lock):
+            started.set()
+            await release.wait()
+            await self.draw(job, folder, lock)
+
+        self.render.side_effect = draw
+        response = await self.client.post('/api/generate', json={
+            'width': 512, 'height': 512, 'prompt': 'original', 'image_data': source_image()})
+        self.assertEqual(response.status_code, 202)
+        initial = response.json()
+        self.assertEqual((initial['state'], initial['mode']), ('queued', 'image-to-image'))
+        job_id = initial['id']
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            status_job = (await self.client.get('/api/status')).json()['job']
+            self.assertTrue(status_job['has_source'])
+            self.assertEqual((status_job['source_width'], status_job['source_height']), (32, 24))
+            preview = await self.client.get(f'/api/jobs/{job_id}/source.png')
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.headers['content-type'], 'image/png')
+            self.assertEqual(preview.headers['cache-control'], 'no-store')
+            with Image.open(io.BytesIO(preview.content)) as image:
+                self.assertEqual((image.format, image.size), ('PNG', (32, 24)))
+            for invalid in ('invalid', job_id + 'x', server.new_job_id()):
+                self.assertEqual((await self.client.get(
+                    f'/api/jobs/{invalid}/source.png')).status_code, 404)
+        finally:
+            release.set()
+            await asyncio.wait_for(server.app.state.worker, 3)
+        self.assertEqual((await self.client.get(f'/api/jobs/{job_id}/source.png')).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+        done = (await self.client.get('/api/jobs/' + job_id)).json()
+        self.assertEqual(done['state'], 'done')
+        self.assertNotIn('has_source', done)
+        record = json.loads((self.output / job_id / 'params.json').read_text())
+        self.assertNotIn('has_source', record)
+
+    async def test_cancelled_image_to_image_source_preview_is_gone(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def draw(job, folder, lock):
+            started.set()
+            await release.wait()
+            await self.draw(job, folder, lock)
+
+        self.render.side_effect = draw
+        response = await self.client.post('/api/generate', json={
+            'width': 512, 'height': 512, 'prompt': 'original', 'image_data': source_image()})
+        job_id = response.json()['id']
+        await asyncio.wait_for(started.wait(), 2)
+        try:
+            self.assertEqual((await self.client.get(
+                f'/api/jobs/{job_id}/source.png')).status_code, 200)
+            cancelled = await self.client.post('/api/cancel/' + job_id)
+            self.assertEqual(cancelled.json()['state'], 'cancelled')
+        finally:
+            release.set()
+            await asyncio.gather(server.app.state.worker, return_exceptions=True)
+        self.assertEqual((await self.client.get(f'/api/jobs/{job_id}/source.png')).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+        self.assertNotIn('has_source', server.app.state.terminal_jobs[job_id]['job'])
+
+    async def test_active_vision_source_preview_and_status_metadata(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def inspect(path, question, review, lock):
+            started.set()
+            await release.wait()
+            return {'answer': 'a cup'}
+
+        with mock.patch.object(server, 'run_vision', side_effect=inspect):
+            response = await self.client.post('/api/vision', json={
+                'image_data': source_image(), 'question': 'what is it?'})
+            self.assertEqual(response.status_code, 202)
+            job = response.json()
+            self.assertEqual((job['state'], job['mode'], job['review'], job['question']),
+                             ('queued', 'vision', False, 'what is it?'))
+            self.assertNotIn('source_image_id', job)
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                status_job = (await self.client.get('/api/status')).json()['job']
+                self.assertNotIn('vision', status_job)
+                self.assertEqual(status_job['question'], 'what is it?')
+                self.assertFalse(status_job['review'])
+                self.assertEqual(status_job['mode'], 'vision')
+                self.assertTrue(status_job['has_source'])
+                preview = await self.client.get(f"/api/jobs/{job['id']}/source.png")
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.headers['content-type'], 'image/png')
+                self.assertEqual(preview.headers['cache-control'], 'no-store')
+                with Image.open(io.BytesIO(preview.content)) as image:
+                    self.assertEqual(image.size, (32, 24))
+                self.assertEqual((await self.client.get(
+                    f'/api/jobs/{server.new_job_id()}/source.png')).status_code, 404)
+            finally:
+                release.set()
+                await asyncio.wait_for(server.app.state.worker, 3)
+        self.assertEqual((await self.client.get(f"/api/jobs/{job['id']}/source.png")).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+        final = (await self.client.get('/api/jobs/' + job['id'])).json()
+        self.assertEqual(final['vision']['answer'], 'a cup')
+        self.assertEqual(final['question'], 'what is it?')
+        self.assertNotIn('has_source', final)
+        self.assertNotIn('has_source', server.app.state.terminal_jobs[job['id']]['job'])
+
+    async def test_vision_image_id_preview_reports_source_image_id(self):
+        image = await self.generate()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def inspect(path, question, review, lock):
+            started.set()
+            await release.wait()
+            return {'verdict': 'pass', 'evidence': 'red', 'fix': ''}
+
+        with mock.patch.object(server, 'run_vision', side_effect=inspect):
+            response = await self.client.post('/api/vision', json={
+                'image_id': image['id'], 'question': 'check', 'review': True})
+            self.assertEqual(response.status_code, 202)
+            job = response.json()
+            self.assertEqual((job['mode'], job['review'], job['question'], job['source_image_id']),
+                             ('vision', True, 'check', image['id']))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                status_job = (await self.client.get('/api/status')).json()['job']
+                self.assertNotIn('vision', status_job)
+                self.assertEqual((status_job['mode'], status_job['review'], status_job['question'],
+                                  status_job['source_image_id'], status_job['has_source']),
+                                 ('vision', True, 'check', image['id'], True))
+                preview = await self.client.get(f"/api/jobs/{job['id']}/source.png")
+                self.assertEqual(preview.status_code, 200)
+                self.assertEqual(preview.headers['content-type'], 'image/png')
+                self.assertEqual(preview.content,
+                                 (self.output / image['id'] / 'image.png').read_bytes())
+            finally:
+                release.set()
+                await asyncio.wait_for(server.app.state.worker, 3)
+        self.assertEqual((await self.client.get(f"/api/jobs/{job['id']}/source.png")).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+
     async def test_vision_accepts_history_and_keeps_answer_out_of_status_and_gallery(self):
         image = await self.generate()
         with mock.patch.object(server, 'run_vision', return_value={'answer': 'a cup'}) as review:
@@ -239,12 +406,19 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(server, 'run_vision', side_effect=pending) as review:
             job = (await self.client.post('/api/vision', json=payload)).json()
             await asyncio.wait_for(started.wait(), 2)
+            preview = await self.client.get(f"/api/jobs/{job['id']}/source.png")
+            self.assertEqual(preview.status_code, 200)
+            self.assertEqual(preview.headers['content-type'], 'image/png')
+            self.assertEqual(preview.headers['cache-control'], 'no-store')
             self.assertEqual((await self.client.post('/api/vision', json=payload)).status_code, 409)
             self.assertEqual((await self.client.post('/api/generate', json={'prompt': 'cat'})).status_code, 409)
             cancelled = await self.client.post('/api/cancel/' + job['id'])
             self.assertEqual(cancelled.json()['state'], 'cancelled')
             self.assertFalse(review.await_args.args[0].exists())
             self.assertTrue(review.await_args.args[3].closed)
+        self.assertEqual((await self.client.get(f"/api/jobs/{job['id']}/source.png")).status_code, 404)
+        self.assertIsNone(server.app.state.active_source)
+        self.assertNotIn('has_source', server.app.state.terminal_jobs[job['id']]['job'])
         self.assertEqual(server.history(), [])
 
     async def test_invalid_inputs_and_missing_installation(self):
@@ -315,7 +489,8 @@ print(json.dumps(result))
                 self.assertIn(code, joined)
                 self.assertNotIn(question, joined)
                 self.assertNotIn(answer, joined)
-                self.assertNotIn(question, str(result))
+                self.assertEqual(result['question'], question)
+                self.assertNotIn(question, result.get('message', ''))
                 self.assertNotIn(answer, str(result))
 
     async def test_vision_worker_empty_stdout_fails_safely_without_index_error(self):

@@ -1,3 +1,4 @@
+export const MODAL_ZOOM_STEPS = [1, 1.25, 1.5, 2, 3, 4]
 export const MODE_LABELS = { text: '文生图', edit: '普通图生图', canny: 'Canny 控轮廓' }
 export const DEFAULT_STEPS = { text: 9, edit: 9, canny: 20 }
 export const VERDICTS = { pass: '符合要求', fail: '不符合要求', uncertain: '无法确定', unavailable: '未完成' }
@@ -137,6 +138,85 @@ export function jobPhase(job, kind, previous) {
   if (previous && ['stopping', 'cancelled', 'error'].includes(job.state) && previous.job.id === job.id &&
       (previous.job.attempt ?? 1) === (job.attempt ?? 1)) return previous.phase
   return main
+}
+
+export function stepZoom(current, delta) {
+  const value = Number.isFinite(current) ? current : 1
+  if (delta > 0) return MODAL_ZOOM_STEPS.find(step => step > value) ?? MODAL_ZOOM_STEPS[MODAL_ZOOM_STEPS.length - 1]
+  if (delta < 0) {
+    for (let index = MODAL_ZOOM_STEPS.length - 1; index >= 0; index--) {
+      if (MODAL_ZOOM_STEPS[index] < value) return MODAL_ZOOM_STEPS[index]
+    }
+    return MODAL_ZOOM_STEPS[0]
+  }
+  return MODAL_ZOOM_STEPS.reduce((best, step) => Math.abs(step - value) < Math.abs(best - value) ? step : best)
+}
+
+export function fitBox(naturalWidth, naturalHeight, maxWidth, maxHeight) {
+  if (![naturalWidth, naturalHeight, maxWidth, maxHeight].every(value => Number.isFinite(value) && value > 0)) return undefined
+  const scale = Math.min(1, maxWidth / naturalWidth, maxHeight / naturalHeight)
+  return { width: naturalWidth * scale, height: naturalHeight * scale }
+}
+
+export function sharedJobSummary(job, loras = []) {
+  const data = job && typeof job === 'object' ? job : {}
+  const isVision = data.mode === 'vision'
+  const modeKey = isVision ? 'vision' : renderMode(data) || 'text'
+  const attempt = data.attempt === 2 ? 2 : 1
+  const hasSource = Boolean(data.has_source)
+  const sourceUrl = hasSource && isJobId(data.id) ? '/api/jobs/' + data.id + '/source.png' : ''
+  const hasSourceSize = Number.isFinite(data.source_width) && data.source_width > 0 &&
+    Number.isFinite(data.source_height) && data.source_height > 0
+  const sourceMeta = hasSourceSize ? `${data.source_width} × ${data.source_height}` :
+    typeof data.source_image_id === 'string' && data.source_image_id ? `来自历史图 ${data.source_image_id}` :
+      modeKey !== 'text' ? '已提交参考图' : '文生图，未使用参考图'
+  let strengthLabel = null
+  let strengthValue = null
+  if (modeKey === 'canny') {
+    strengthLabel = '轮廓强度'
+    strengthValue = Number.isFinite(data.control_strength) ? data.control_strength.toFixed(2) : '0.85'
+  } else if (modeKey === 'edit') {
+    strengthLabel = '原图保留度'
+    strengthValue = Number.isFinite(data.image_strength) ? data.image_strength.toFixed(2) : '0.75'
+  }
+  let loraText = '原始模型（不使用 LoRA）'
+  if (modeKey === 'canny') loraText = 'Canny 不使用 LoRA'
+  else if (data.lora) {
+    const found = Array.isArray(loras) ? loras.find(item => item?.id === data.lora) : undefined
+    loraText = (found?.name || data.lora) + (Number.isFinite(data.lora_scale) ? ' · ' + Number(data.lora_scale).toFixed(2) : '')
+  }
+  const rawPrompt = isVision ? data.question : data.prompt
+  const prompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : ''
+  const effective = typeof data.effective_prompt === 'string' ? data.effective_prompt.trim() : ''
+  const reviewPrompt = typeof data.review_prompt === 'string' ? data.review_prompt.trim() : ''
+  const reviewEnabled = Boolean(reviewPrompt)
+  return {
+    origin: isPiJob(data) ? 'Pi 调用' : '外部任务',
+    isPi: isPiJob(data),
+    isVision,
+    modeKey,
+    modeLabel: isVision ? (data.review === true ? '视觉复核' : '独立看图') : MODE_LABELS[modeKey],
+    attempt,
+    firstSummary: attempt === 2 && data.first && typeof data.first === 'object' && isJobId(data.first.id) ?
+      `首图 ${data.first.id} · ${VERDICTS[data.first.vision?.verdict] || '待确认'}` : '',
+    hasSource,
+    sourceUrl,
+    sourceMeta,
+    strengthLabel,
+    strengthValue,
+    promptTitle: isVision ? (data.review ? '复核要求' : '看图问题') : '提示词',
+    prompt,
+    effectivePrompt: effective && effective !== prompt ? effective : '',
+    sizeText: Number.isFinite(data.width) && data.width > 0 && Number.isFinite(data.height) && data.height > 0 ?
+      `${data.width} × ${data.height}` : '',
+    stepsText: Number.isFinite(data.steps) ? `${data.steps} 步` : '',
+    seedText: Number.isFinite(data.seed) ? String(data.seed) : '随机',
+    loraText,
+    group: typeof data.group === 'string' ? data.group.trim() : '',
+    hidden: data.hidden === true,
+    reviewEnabled,
+    reviewDetail: reviewEnabled ? (reviewPrompt === prompt ? '按画面描述复核' : reviewPrompt) : '未开启'
+  }
 }
 
 export function workflowNodes(draft, run) {

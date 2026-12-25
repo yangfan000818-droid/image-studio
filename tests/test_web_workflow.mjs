@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  MODAL_ZOOM_STEPS, stepZoom, fitBox, sharedJobSummary,
   DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, isPiJob, jobPhase, outlineTarget, renderMode, renderPreviewView, resultImageId, reverseAnswer,
   reversePayload, sampling, studioClientId, workflowNodes
 } from '../web/workflow.mjs'
@@ -152,4 +153,179 @@ test('renderPreviewView shows overlay for Canny, original for edit, and result f
   assert.equal(renderPreviewView('text', false, { canny_preview: true }), 'result')
   assert.equal(renderPreviewView('canny', false, { canny_preview: true }), 'result')
   assert.equal(renderPreviewView('edit', false, { canny_preview: false }), 'result')
+})
+
+test('modal zoom steps clamp between fit and 4x and snap from off-step values', () => {
+  assert.deepEqual(MODAL_ZOOM_STEPS, [1, 1.25, 1.5, 2, 3, 4])
+  assert.equal(stepZoom(1, 1), 1.25)
+  assert.equal(stepZoom(1.25, 1), 1.5)
+  assert.equal(stepZoom(1.5, 1), 2)
+  assert.equal(stepZoom(2, 1), 3)
+  assert.equal(stepZoom(3, 1), 4)
+  assert.equal(stepZoom(4, 1), 4)
+  assert.equal(stepZoom(4, -1), 3)
+  assert.equal(stepZoom(2, -1), 1.5)
+  assert.equal(stepZoom(1.25, -1), 1)
+  assert.equal(stepZoom(1, -1), 1)
+  assert.equal(stepZoom(1.6, 1), 2)
+  assert.equal(stepZoom(1.6, -1), 1.5)
+  assert.equal(stepZoom(2.5, 1), 3)
+  assert.equal(stepZoom(2.5, -1), 2)
+})
+
+test('fitBox matches the modal CSS contain fit and rejects invalid dimensions', () => {
+  assert.deepEqual(fitBox(1024, 1024, 800, 600), { width: 600, height: 600 })
+  assert.deepEqual(fitBox(400, 200, 800, 600), { width: 400, height: 200 })
+  assert.deepEqual(fitBox(1000, 500, 800, 800), { width: 800, height: 400 })
+  assert.deepEqual(fitBox(500, 1000, 800, 600), { width: 300, height: 600 })
+  assert.deepEqual(fitBox(768, 1024, 768, 1024), { width: 768, height: 1024 })
+  for (const args of [[0, 10, 10, 10], [10, -1, 10, 10], [10, 10, 0, 10], [10, 10, 10, NaN],
+    [Infinity, 10, 10, 10], [undefined, 10, 10, 10]]) {
+    assert.equal(fitBox(...args), undefined)
+  }
+})
+
+test('shared job summary exposes Pi Canny parameters as read-only safe data', () => {
+  const job = {
+    id: first, client_id: 'ab30deab-a69a-442c-a103-56b10d30455a', mode: 'controlnet', control: 'canny',
+    state: 'generating', has_source: true, source_width: 768, source_height: 1024,
+    control_strength: 0.8, prompt: '  线稿帆船  ', width: 512, height: 768, steps: 20, seed: 0,
+    lora: 'detail', lora_scale: 0.6, group: '  海报  ', hidden: true, review_prompt: '线稿帆船'
+  }
+  const summary = sharedJobSummary(job, [{ id: 'detail', name: '细节强化' }])
+  assert.equal(summary.origin, 'Pi 调用')
+  assert.equal(summary.isPi, true)
+  assert.equal(summary.isVision, false)
+  assert.equal(summary.modeKey, 'canny')
+  assert.equal(summary.modeLabel, 'Canny 控轮廓')
+  assert.equal(summary.attempt, 1)
+  assert.equal(summary.firstSummary, '')
+  assert.equal(summary.hasSource, true)
+  assert.equal(summary.sourceUrl, '/api/jobs/' + first + '/source.png')
+  assert.equal(summary.sourceMeta, '768 × 1024')
+  assert.equal(summary.strengthLabel, '轮廓强度')
+  assert.equal(summary.strengthValue, '0.80')
+  assert.equal(summary.promptTitle, '提示词')
+  assert.equal(summary.prompt, '线稿帆船')
+  assert.equal(summary.effectivePrompt, '')
+  assert.equal(summary.sizeText, '512 × 768')
+  assert.equal(summary.stepsText, '20 步')
+  assert.equal(summary.seedText, '0')
+  assert.equal(summary.loraText, 'Canny 不使用 LoRA')
+  assert.equal(summary.group, '海报')
+  assert.equal(summary.hidden, true)
+  assert.equal(summary.reviewEnabled, true)
+  assert.equal(summary.reviewDetail, '按画面描述复核')
+  assert.equal(sharedJobSummary({ ...job, control_strength: undefined }).strengthValue, '0.85')
+  assert.equal(sharedJobSummary({ ...job, prompt: '<img src=x onerror=1>' }).prompt, '<img src=x onerror=1>')
+})
+
+test('shared job summary renders edit LoRA, effective prompts and custom review requirements', () => {
+  const job = {
+    id: second, client_id: 'ab30deab-a69a-442c-a103-56b10d30455a', mode: 'image-to-image',
+    has_source: true, source_image_id: '20261224-010000-00000000', image_strength: 0.6,
+    prompt: '  一只猫  ', effective_prompt: '  风格触发词，一只猫  ', width: 1024, height: 768, steps: 9, seed: 42,
+    lora: 'detail', lora_scale: 0.6, review_prompt: '改成蓝色背景'
+  }
+  const loras = [{ id: 'detail', name: '细节强化' }]
+  const summary = sharedJobSummary(job, loras)
+  assert.equal(summary.origin, 'Pi 调用')
+  assert.equal(summary.modeKey, 'edit')
+  assert.equal(summary.modeLabel, '普通图生图')
+  assert.equal(summary.sourceMeta, '来自历史图 20261224-010000-00000000')
+  assert.equal(summary.strengthLabel, '原图保留度')
+  assert.equal(summary.strengthValue, '0.60')
+  assert.equal(summary.prompt, '一只猫')
+  assert.equal(summary.effectivePrompt, '风格触发词，一只猫')
+  assert.equal(summary.loraText, '细节强化 · 0.60')
+  assert.equal(summary.reviewDetail, '改成蓝色背景')
+  assert.equal(sharedJobSummary({ ...job, lora: 'unknown', lora_scale: undefined }, loras).loraText, 'unknown')
+  assert.equal(sharedJobSummary({ ...job, lora_scale: undefined }, []).loraText, 'detail')
+  assert.equal(sharedJobSummary({ ...job, image_strength: undefined }).strengthValue, '0.75')
+  assert.equal(sharedJobSummary({ ...job, effective_prompt: ' 一只猫 ' }).effectivePrompt, '')
+})
+
+test('shared job summary handles retries, standalone vision and non-Pi external jobs', () => {
+  const retry = {
+    id: second, client_id: 'ab30deab-a69a-442c-a103-56b10d30455a', mode: 'text-to-image', attempt: 2,
+    first: { id: first, vision: { verdict: 'fail' } }, prompt: '粉色帆船', width: 512, height: 512, steps: 9, seed: null,
+    review_prompt: '粉色帆船', has_source: false
+  }
+  const retrySummary = sharedJobSummary(retry)
+  assert.equal(retrySummary.attempt, 2)
+  assert.equal(retrySummary.firstSummary, '首图 ' + first + ' · 不符合要求')
+  assert.equal(retrySummary.seedText, '随机')
+  assert.equal(retrySummary.sourceUrl, '')
+  assert.equal(retrySummary.sourceMeta, '文生图，未使用参考图')
+  assert.equal(retrySummary.loraText, '原始模型（不使用 LoRA）')
+  assert.equal(retrySummary.reviewDetail, '按画面描述复核')
+  assert.equal(sharedJobSummary({ ...retry, first: { id: first } }).firstSummary, '首图 ' + first + ' · 待确认')
+  assert.equal(sharedJobSummary({ ...retry, attempt: 1 }).firstSummary, '')
+
+  const vision = { id: first, client_id: 'ab30deab-a69a-442c-a103-56b10d30455a', mode: 'vision', question: ' 图里有什么？ ',
+    has_source: true, source_width: 512, source_height: 512, review_prompt: '检查画面' }
+  const look = sharedJobSummary(vision)
+  assert.equal(look.isVision, true)
+  assert.equal(look.modeKey, 'vision')
+  assert.equal(look.modeLabel, '独立看图')
+  assert.equal(look.promptTitle, '看图问题')
+  assert.equal(look.prompt, '图里有什么？')
+  assert.equal(look.sizeText, '')
+  assert.equal(look.stepsText, '')
+  assert.equal(look.seedText, '随机')
+  assert.equal(look.reviewDetail, '检查画面')
+  assert.equal(look.sourceMeta, '512 × 512')
+  const review = sharedJobSummary({ ...vision, review: true })
+  assert.equal(review.modeLabel, '视觉复核')
+  assert.equal(review.promptTitle, '复核要求')
+
+  const external = { id: second, mode: 'text-to-image', prompt: '你好', width: 512, height: 512, steps: 9, seed: 7 }
+  const externalSummary = sharedJobSummary(external)
+  assert.equal(externalSummary.origin, '外部任务')
+  assert.equal(externalSummary.isPi, false)
+  assert.equal(externalSummary.reviewEnabled, false)
+  assert.equal(externalSummary.reviewDetail, '未开启')
+  assert.equal(externalSummary.sourceMeta, '文生图，未使用参考图')
+  assert.equal(sharedJobSummary({ ...external, has_source: true, id: 'bad' }).sourceUrl, '')
+  assert.equal(sharedJobSummary({ ...external, has_source: true, mode: 'image-to-image' }).sourceMeta, '已提交参考图')
+})
+
+test('shared job summary safely falls back for malformed snapshot fields', () => {
+  const malformed = {
+    id: first, client_id: 'ab30deab-a69a-442c-a103-56b10d30455a', mode: 'controlnet', control: 'canny',
+    width: '512', height: '768', steps: '9', seed: '7',
+    control_strength: '0.8', source_width: '768', source_height: '1024', source_image_id: 123,
+    has_source: true, prompt: '线稿', effective_prompt: 5, review_prompt: '   ',
+    attempt: 2, first: 'not-an-object', group: 7, hidden: 'yes'
+  }
+  const summary = sharedJobSummary(malformed)
+  assert.equal(summary.sizeText, '')
+  assert.equal(summary.stepsText, '')
+  assert.equal(summary.seedText, '随机')
+  assert.equal(summary.strengthLabel, '轮廓强度')
+  assert.equal(summary.strengthValue, '0.85')
+  assert.equal(summary.sourceMeta, '已提交参考图')
+  assert.equal(summary.sourceUrl, '/api/jobs/' + first + '/source.png')
+  assert.equal(summary.effectivePrompt, '')
+  assert.equal(summary.reviewEnabled, false)
+  assert.equal(summary.reviewDetail, '未开启')
+  assert.equal(summary.firstSummary, '')
+  assert.equal(summary.group, '')
+  assert.equal(summary.hidden, false)
+
+  const edit = sharedJobSummary({ mode: 'image-to-image', width: 1024, height: 0,
+    image_strength: NaN, source_width: 512, source_height: Infinity, source_image_id: 123,
+    review_prompt: 7, attempt: 2, first: { id: 'bad-id', vision: { verdict: 'pass' } } })
+  assert.equal(edit.sizeText, '')
+  assert.equal(edit.strengthLabel, '原图保留度')
+  assert.equal(edit.strengthValue, '0.75')
+  assert.equal(edit.sourceMeta, '已提交参考图')
+  assert.equal(edit.reviewEnabled, false)
+  assert.equal(edit.reviewDetail, '未开启')
+  assert.equal(edit.firstSummary, '')
+  assert.equal(sharedJobSummary({ mode: 'controlnet', control_strength: Infinity }).strengthValue, '0.85')
+  assert.equal(sharedJobSummary({ mode: 'image-to-image', image_strength: '0.6' }).strengthValue, '0.75')
+  assert.equal(sharedJobSummary({ mode: 'text-to-image', source_image_id: '' }).sourceMeta, '文生图，未使用参考图')
+  assert.equal(sharedJobSummary({ mode: 'controlnet', source_image_id: '20261224-010000-00000000' }).sourceMeta, '来自历史图 20261224-010000-00000000')
+  assert.equal(sharedJobSummary({ mode: 'text-to-image', attempt: 2, first: null }).firstSummary, '')
 })
