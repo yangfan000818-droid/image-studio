@@ -28,7 +28,7 @@ description: 为 Z-Image-Turbo 创作、扩写、精简、诊断或改写文生�
 | 国风、动漫、角色设定、游戏场景、奇幻特效、水墨、绘本、三维 | [造型、媒介和叙事](references/illustration.md) |
 | 产品材质、美食、广告、排版、中英文字、封面、标志、界面 | [商业画面和信息设计](references/design.md) |
 | 旧词优化、抽象概念、参考图、系列一致性、多个创意方向、失败修正 | [改写与迭代示例](references/iteration.md) |
-| Pi 工具、Canny 强度、LoRA 风格、画幅尺寸、图生图保留度、复核与补画 | [本机执行说明](references/local.md) |
+| Pi 工具、Canny 强度、LoRA 风格、出图模板复用、画幅尺寸、图生图保留度、复核与补画 | [本机执行说明](references/local.md) |
 
 ## 从需求写到画面
 

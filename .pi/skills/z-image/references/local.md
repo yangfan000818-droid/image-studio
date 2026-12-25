@@ -63,6 +63,10 @@
 }
 ```
 
+## 出图模板
+
+模板存放在 `script/<目录>/<模板 ID>.json`（当前清单见 `docs/pi-local-image.md` 的「出图模板」表，如 `script/aurora/aurora-dream.json`），服务端不读取，只有 Pi 复用模板时读。用户点名既有模板或风格（如「极光旧梦」）时，先读取对应 JSON，按 `kind` 区分用法：`style` 风格模板保留 `style_recipe.opening`、`lighting_block` 与 `lora`/`lora_scale`，整段替换题材并重写 `review_prompt`，不要带入基准样张里的旧题材；换光效风味时按档位替换光效词块、光源载体及该档的 `lora`/`lora_scale`/`width`/`height`；`variants` 的 `source_image` 与 `extra_source_images` 只用于选档和回查原图，不作为参考图传入。其他模板按 `swap_hints` 只替换指定段落。
+
 ## 图生图
 
 图生图和独立看图都从三种图片来源中选一项。当前用户消息中的图片用 `attachment`，按图片顺序从 1 计数。历史图用 `image_id`，当前 Pi 项目内的图片用 `image_path`。源图支持 PNG、JPEG、WebP，文件最多 12 MiB。PNG、WebP 最多 16,777,216 像素；JPEG 最多 33,554,432 像素，超过 16,777,216 时先在解码器内缩小。普通图生图会把源图直接缩放到目标尺寸，宽高比不同时可能变形；需要保持原比例时，输出也选相同宽高比。改图提示词写清要保留的轮廓、视点、构图和最终状态。
