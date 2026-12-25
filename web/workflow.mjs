@@ -85,23 +85,28 @@ export function historyActionsDisabled({ online, busy, count }) {
   return !online || Boolean(busy) || !(Number.isInteger(count) && count > 0)
 }
 
-export function groupHistory(records) {
-  const sections = []
-  const groups = new Map()
+export function historyGroups(records) {
+  const groups = []
+  const counts = new Map()
   for (const record of records) {
-    if (!record.group) {
-      sections.push({ records: [record] })
-      continue
+    if (!record.group) continue
+    if (!counts.has(record.group)) {
+      counts.set(record.group, 0)
+      groups.push(record.group)
     }
-    let section = groups.get(record.group)
-    if (!section) {
-      section = { group: record.group, records: [] }
-      groups.set(record.group, section)
-      sections.push(section)
-    }
-    section.records.push(record)
+    counts.set(record.group, counts.get(record.group) + 1)
   }
-  return sections
+  return groups.map(group => ({ group, count: counts.get(group) }))
+}
+
+export function filterHistoryRecords(records, filter) {
+  if (filter === 'all') return records
+  if (filter === 'default') return records.filter(record => !record.group)
+  if (typeof filter === 'string' && filter.startsWith('group:')) {
+    const group = filter.slice('group:'.length)
+    return group ? records.filter(record => record.group === group) : []
+  }
+  return []
 }
 
 export function outlineTarget({ mode, source, sourceRevision, size, capabilities }) {

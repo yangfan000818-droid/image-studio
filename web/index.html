@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Z-Image Studio</title>
-  <link rel="stylesheet" href="/studio.css?v=24">
-  <script type="module" src="/studio.js?v=50"></script>
+  <link rel="stylesheet" href="/studio.css?v=27">
+  <script type="module" src="/studio.js?v=52"></script>
 </head>
 <body>
 <header class="topbar" id="top">
@@ -281,6 +281,10 @@
           <button type="button" class="flat" id="toggle-library" aria-pressed="false" title="展开或收起图库网格">展开</button>
           <button type="button" class="flat" id="select-history" aria-controls="gallery" aria-pressed="false" disabled>选择</button>
         </div>
+      </div>
+      <div class="library-filter" id="library-filter-row" hidden>
+        <label class="sr-only" for="library-filter">筛选图库</label>
+        <select id="library-filter"></select>
       </div>
       <div class="history-actions" id="history-actions" hidden>
         <button type="button" id="select-all">全选</button>

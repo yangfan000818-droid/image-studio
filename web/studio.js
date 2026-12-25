@@ -1,10 +1,10 @@
 import {
   MODE_LABELS, DEFAULT_STEPS, VERDICTS, STATE_LABELS, isTerminal, isActive, isJobId, isPiJob, studioClientId,
-  renderMode, renderBlock, renderPreviewView, previewGenerating, generationPayload, showsHiddenHistory, groupHistory,
-  historyActionsDisabled,
+  renderMode, renderBlock, renderPreviewView, previewGenerating, generationPayload, showsHiddenHistory,
+  historyGroups, filterHistoryRecords, historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
   stepZoom, fitBox, sharedJobSummary
-} from './workflow.mjs?v=10'
+} from './workflow.mjs?v=12'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -40,6 +40,8 @@ const toggleLibraryButton = el('#toggle-library')
 const feedback = el('#feedback')
 const progress = el('#progress')
 const gallery = el('#gallery')
+const libraryFilter = el('#library-filter')
+const libraryFilterRow = el('#library-filter-row')
 const showHidden = showsHiddenHistory(location.search)
 const groupDialog = el('#assign-group')
 const groupName = el('#group-name')
@@ -180,6 +182,10 @@ let marked
 let wantedResult
 let currentThumb
 let libraryExpanded = false
+let historyFilter = 'all'
+let historyFilterChosen = false
+let historyFilterSignature = ''
+let galleryRendered = false
 let targetTimer
 const historyButtons = new Map()
 const historyRecords = new Map()
@@ -825,7 +831,8 @@ function updateSelection(updateTiles = false) {
   selection.setAttribute('aria-label', marked ? '退出选择图片' : '选择图片')
   el('#history-actions').hidden = !marked
   el('#select-all').disabled = clearing
-  text(el('#select-all'), size && count === size ? '取消全选' : '全选')
+  const visibleIds = visibleGalleryIds()
+  text(el('#select-all'), visibleIds.length && visibleIds.every(id => marked?.has(id)) ? '取消全选' : '全选')
   const disabled = historyActionsDisabled({ online, busy: clearing, count })
   const selected = marked ? [...marked].map(id => historyRecords.get(id)) : []
   el('#clear-history').disabled = el('#group-history').disabled = el('#hide-history').disabled = disabled
@@ -878,36 +885,60 @@ function historyButton(record, fresh) {
   }
   return button
 }
-function renderHistorySections(sections) {
+function visibleGalleryIds() {
+  return [...gallery.querySelectorAll('button[data-id]')].map(button => button.dataset.id)
+}
+function renderGallery() {
+  const records = [...historyRecords.values()]
+  const groups = historyGroups(records)
+  const ungrouped = records.filter(record => !record.group).length
+  const fallback = groups.length && ungrouped ? 'default' : 'all'
+  const groupExists = groups.some(({ group }) => 'group:' + group === historyFilter)
+  if (!historyFilterChosen || (historyFilter.startsWith('group:') && !groupExists)) {
+    historyFilter = fallback
+    historyFilterChosen = false
+  }
+  const signature = JSON.stringify([records.length, ungrouped, groups])
+  if (signature !== historyFilterSignature) {
+    historyFilterSignature = signature
+    const options = [
+      { value: 'all', label: '全部', count: records.length },
+      { value: 'default', label: '默认', count: ungrouped },
+      ...groups.map(({ group, count }) => ({ value: 'group:' + group, label: group, count }))
+    ]
+    libraryFilter.replaceChildren(...options.map(({ value, label, count }) => {
+      const option = document.createElement('option')
+      option.value = value
+      option.textContent = `${label} · ${count} 张`
+      return option
+    }))
+  }
+  const filter = groups.length ? historyFilter : 'all'
+  libraryFilterRow.hidden = !groups.length
+  libraryFilter.value = filter
+  const visible = filterHistoryRecords(records, filter)
   const fragment = document.createDocumentFragment()
+  for (const record of visible) fragment.append(historyButtons.get(record.id))
+  gallery.replaceChildren(fragment)
+
   const names = document.createDocumentFragment()
-  for (const { group, records } of sections) {
-    if (!group) {
-      fragment.append(historyButtons.get(records[0].id))
-      continue
-    }
-    const section = document.createElement('section')
-    section.className = 'history-group'
-    section.setAttribute('aria-label', group)
-    const heading = document.createElement('h3')
-    heading.className = 'history-group-title'
-    heading.textContent = `${group} · ${records.length} 张`
-    section.append(heading, ...records.map(record => historyButtons.get(record.id)))
-    fragment.append(section)
+  for (const { group } of groups) {
     const option = document.createElement('option')
     option.value = group
     names.append(option)
   }
-  gallery.replaceChildren(fragment)
   el('#history-groups').replaceChildren(names)
+
+  const empty = el('#history-empty')
+  empty.hidden = Boolean(visible.length)
+  text(empty, !records.length ? '还没有生成记录。' : '默认里还没有图片。')
 }
 
 async function refreshHistory(expected = revision, expectedHistory = historyEpoch) {
   const data = await api(showHidden ? 'history?show_hidden=1' : 'history')
   if (expected !== revision || clearing || expectedHistory !== historyEpoch) return false
   if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
-  const sections = groupHistory(data.filter(item => isJobId(item?.id)).map(historyRecord))
-  const records = sections.flatMap(section => section.records)
+  const records = data.filter(item => isJobId(item?.id)).map(historyRecord)
   const present = new Set(records.map(item => item.id))
   const resultId = wantedResult
   const previewId = sessionHiddenResult && (resultId === sessionHiddenResult || canvasResult?.id === sessionHiddenResult) && sessionHiddenResult
@@ -940,7 +971,10 @@ async function refreshHistory(expected = revision, expectedHistory = historyEpoc
     }
     if (previousIds[index] !== record.id) layoutChanged = true
   })
-  if (layoutChanged) renderHistorySections(sections)
+  if (layoutChanged || !galleryRendered) {
+    galleryRendered = true
+    renderGallery()
+  }
   const result = resultId && (historyRecords.get(resultId) || (privatePreview?.id === resultId ? privatePreview : undefined))
   if (result) {
     showCanvasResult(result, true)
@@ -960,8 +994,6 @@ async function refreshHistory(expected = revision, expectedHistory = historyEpoc
   wantedResult = undefined
   historyLoaded = true
   text(el('#history-size'), records.length + ' 张')
-  el('#history-empty').hidden = Boolean(records.length)
-  text(el('#history-empty'), '还没有生成记录。')
   updateSelection(true)
   if (focusedId && document.activeElement === document.body) historyButtons.get(focusedId)?.focus({ preventScroll: true })
   return true
@@ -1676,10 +1708,21 @@ el('#select-history').onclick = () => {
   marked = marked ? undefined : new Set()
   updateSelection(true)
 }
+libraryFilter.onchange = () => {
+  historyFilter = libraryFilter.value
+  historyFilterChosen = true
+  gallery.scrollTop = 0
+  renderGallery()
+  updateSelection(true)
+}
 el('#select-all').onclick = () => {
   if (!marked) return
-  if (marked.size === historyButtons.size) marked.clear()
-  else marked = new Set(historyButtons.keys())
+  const visibleIds = visibleGalleryIds()
+  if (visibleIds.length && visibleIds.every(id => marked.has(id))) {
+    for (const id of visibleIds) marked.delete(id)
+  } else {
+    for (const id of visibleIds) marked.add(id)
+  }
   updateSelection(true)
 }
 el('#group-history').onclick = () => {

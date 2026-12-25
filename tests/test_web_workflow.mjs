@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   MODAL_ZOOM_STEPS, stepZoom, fitBox, sharedJobSummary,
-  DEFAULT_STEPS, generationPayload, groupHistory, showsHiddenHistory, historyActionsDisabled, isPiJob, jobPhase, outlineTarget, previewGenerating, renderMode, renderPreviewView, resultImageId, reverseAnswer,
+  DEFAULT_STEPS, generationPayload, historyGroups, filterHistoryRecords, showsHiddenHistory, historyActionsDisabled, isPiJob, jobPhase, outlineTarget, previewGenerating, renderMode, renderPreviewView, resultImageId, reverseAnswer,
   reversePayload, sampling, studioClientId, workflowNodes
 } from '../web/workflow.mjs'
 
@@ -39,19 +39,29 @@ test('group and hidden are optional generation settings', () => {
   assert.throws(() => generationPayload({ ...settings, group: '图'.repeat(65) }), /分组名称/)
 })
 
-test('history only opts into hidden records with the explicit query and groups by exact name', () => {
+test('history only opts into hidden records with the explicit query', () => {
   assert.equal(showsHiddenHistory('?show_hidden=1'), true)
   for (const search of ['', '?show_hidden', '?show_hidden=0', '?show_hidden=true']) {
     assert.equal(showsHiddenHistory(search), false)
   }
+})
+
+test('history filters separate default images from groups and list only groups with visible records', () => {
   const recent = { id: 1, group: '海报' }
   const ungrouped = { id: 2 }
-  const older = { id: 3, group: '海报', hidden: true }
+  const hiddenOnly = { id: 3, group: '模版', hidden: true }
   const other = { id: 4, group: '海报 B' }
-  assert.deepEqual(groupHistory([recent, ungrouped, older, other]), [
-    { group: '海报', records: [recent, older] }, { records: [ungrouped] },
-    { group: '海报 B', records: [other] }
+  const visible = [recent, ungrouped, other]
+  assert.deepEqual(historyGroups(visible), [{ group: '海报', count: 1 }, { group: '海报 B', count: 1 }])
+  assert.deepEqual(historyGroups([recent, ungrouped, hiddenOnly, other, { id: 5, group: '海报' }]), [
+    { group: '海报', count: 2 }, { group: '模版', count: 1 }, { group: '海报 B', count: 1 }
   ])
+  assert.deepEqual(filterHistoryRecords(visible, 'all'), visible)
+  assert.deepEqual(filterHistoryRecords(visible, 'default'), [ungrouped])
+  assert.deepEqual(filterHistoryRecords(visible, 'group:海报'), [recent])
+  assert.deepEqual(filterHistoryRecords(visible, 'group:模版'), [])
+  assert.deepEqual(filterHistoryRecords(visible, 'group:'), [])
+  assert.deepEqual(filterHistoryRecords(visible, 'bogus'), [])
 })
 
 test('history actions depend on connection, clearing and selection, not on an active job', () => {
