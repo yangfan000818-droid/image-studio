@@ -895,7 +895,7 @@ function visibleHistoryRecords() {
 function pageInfo(index) {
   const groups = historyGroups(index)
   const ungrouped = index.filter(record => !record.group).length
-  const fallback = groups.length && ungrouped ? 'default' : 'all'
+  const fallback = 'all'
   const groupExists = groups.some(({ group }) => 'group:' + group === historyFilter)
   const useDefault = !historyFilterChosen || (historyFilter.startsWith('group:') && !groupExists)
   const filter = useDefault ? fallback : historyFilter
