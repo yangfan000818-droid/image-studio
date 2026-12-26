@@ -22,35 +22,50 @@
       "default": {
         "lora": "impasto",
         "lora_scale": 0.8,
-        "note": "厚涂光晕、体积光与金属反光最接近极光旧梦；作者标注仅限个人非商用"
+        "note": "厚涂光晕、体积光与金属反光最接近极光旧梦；适用于 semi_real（含 flavor=oil/cg）与默认厚涂 anime，不用于 photo_real；作者标注仅限个人非商用"
       },
       "clean_line": {
         "lora": "anime",
         "lora_scale": 0.8,
-        "note": "日系线稿更干净，但厚涂光晕会减弱"
+        "note": "日系线稿更干净，但厚涂光晕会减弱；仅建议用于强调干净线稿的 anime 档，不与 semi_real（尤其 flavor=oil）或 photo_real 混用"
       },
       "ornate_gothic": {
         "lora": "gothic-lines",
         "lora_scale": 0.8,
-        "note": "暗黑幻想黑金镂空纹饰最繁复，偏线稿风"
+        "note": "暗黑幻想黑金镂空纹饰最繁复，偏线稿风；适用于哥特线稿向的 semi_real 或 anime，不用于 photo_real"
+      },
+      "none": {
+        "lora": null,
+        "lora_scale": null,
+        "note": "不启用 LoRA（调用工具时省略 lora 与 lora_scale），走原始 Z-Image-Turbo；为 photo_real 默认项，避免 impasto 引入厚涂与二次元感"
+      },
+      "photo_portrait": {
+        "lora": "aw-portrait",
+        "lora_scale": 0.7,
+        "note": "清单可用真实人像写真 LoRA（AWPortrait-Z）；photo_real 需要更强人像摄影与皮肤质感时可选（需确认 status.loras available=true，面部偏磨皮可降至 0.5–0.6）"
       }
     },
     "axes": {
       "medium": {
         "semi_real": {
           "name": "半写实 2.5D 厚涂 CG（默认，贴合重点参考四格）",
+          "default_lora_option": "default",
           "opening": "半写实厚涂插画",
           "flavors": {
             "oil": {
-              "opening": "半写实厚涂插画，复古油画质感"
+              "opening": "半写实厚涂插画，复古油画质感",
+              "note": "沿用 impasto 0.8，强调油画笔触与体积过渡，不配 clean_line（anime LoRA），不写细腻线稿"
             },
             "cg": {
               "opening": "半写实厚涂CG",
-              "finish": "发丝根根分明，服饰与材质纹理精致，厚涂质感，超写实细节，柔和胶片颗粒"
+              "finish": "立体五官与自然明暗体积，发丝根根分明，服饰与材质纹理精致，厚涂质感，超写实细节，柔和胶片颗粒",
+              "wide_finish": "景物与环境材质纹理精致，自然立体光影体积，厚涂质感，超写实细节，柔和胶片颗粒"
             }
           },
-          "finish": "发丝根根分明，服饰与材质纹理精致，厚涂质感，柔和胶片颗粒",
-          "review_clause": "整体为半写实 2.5D 厚涂插画/CG 质感（发丝根根分明、服饰与材质纹理精致、细碎高光），而不是纯平涂动漫或真拍照片",
+          "finish": "立体五官与自然明暗体积，发丝根根分明，服饰与材质纹理精致，厚涂质感，柔和胶片颗粒",
+          "wide_finish": "景物与环境材质纹理精致，自然立体光影体积，厚涂质感，柔和胶片颗粒",
+          "review_clause": "整体为半写实 2.5D 厚涂插画/CG 质感（五官与明暗有立体体积感、发丝根根分明、服饰与材质纹理精致、细碎高光），而不是纯平涂动漫或真拍照片",
+          "wide_review_clause": "整体为半写实 2.5D 厚涂插画/CG 大场景质感（景物与环境材质纹理精致、明暗有自然立体体积感、厚涂笔触与柔和胶片颗粒），而不是纯平涂动漫或真拍照片",
           "forbid": [
             "二次元",
             "纯平涂动漫",
@@ -61,10 +76,13 @@
         },
         "anime": {
           "name": "二次元厚涂插画",
+          "default_lora_option": "default",
           "opening": "二次元厚涂插画",
           "wide_opening": "二次元动画电影背景美术",
           "finish": "细腻线稿，厚涂质感，柔和胶片颗粒",
+          "wide_finish": "细腻背景笔触，厚涂质感，柔和胶片颗粒",
           "review_clause": "整体为二次元厚涂插画质感，而不是写实摄影或 3D 渲染",
+          "wide_review_clause": "整体为二次元动画电影背景美术与厚涂插画质感（细腻背景笔触与柔和胶片颗粒），而不是写实摄影或 3D 渲染",
           "forbid": [
             "写实摄影",
             "真实皮肤质感",
@@ -72,10 +90,15 @@
           ]
         },
         "photo_real": {
-          "name": "写实摄影人像",
-          "opening": "写实摄影，真实皮肤质感，冷调自然光，轻微胶片颗粒",
-          "finish": "自然光影层次",
+          "name": "写实摄影（雪景人像/广角）",
+          "default_lora_option": "none",
+          "opening": "写实摄影，真实皮肤质感，冷调阴天自然光，轻微胶片颗粒",
+          "wide_opening": "写实摄影，自然材质细节，冷调阴天自然光，轻微胶片颗粒",
+          "finish": "自然光影层次，真实织物与皮肤细节",
+          "wide_finish": "自然光影层次，景物细节清晰自然",
+          "portrait_suffix": "中焦人像浅景深，背景自然柔和虚化，半身构图",
           "review_clause": "整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂",
+          "wide_review_clause": "整体为写实摄影质感画面（自然材质细节、自然环境光影层次、轻微胶片颗粒），而不是动漫线稿或厚涂",
           "forbid": [
             "二次元",
             "厚涂",
@@ -91,6 +114,7 @@
           "name": "暖金逆光 · 柔和光晕与圆形光斑",
           "opening_tag": "暖金色电影感逆光",
           "lighting": "暖金色阳光从侧后方逆光洒下，暖金色轮廓光勾勒主体边缘，柔和光晕、细小光尘与圆形光斑漂浮在空气中，细碎高光点缀发丝与材质表面",
+          "wide_lighting": "暖金色阳光斜洒大场景形成体积光柱，轻柔薄雾与空气透视拉开远近层次，柔和的大场景光晕与细微光尘漫散在空气中，暖金高光轻勾景物轮廓",
           "default_palette": "amber",
           "palette_hints": {
             "amber": "暖琥珀棕色调",
@@ -99,6 +123,7 @@
             "fresh_green": "清新通透的绿色与暖金色调"
           },
           "review_clause": "有暖金色逆光轮廓光、柔和光晕、细小光尘、圆形光斑与细碎高光",
+          "wide_review_clause": "有暖金色逆光体积光柱、柔和的大场景光晕、轻柔薄雾与细微光尘、暖金景物轮廓高光",
           "forbid": [
             "冷色电影感逆光",
             "冷暖对比电影感侧逆光",
@@ -111,6 +136,7 @@
           "name": "冷色电影感逆光 · 银白冰蓝（无暖金、无极光）",
           "opening_tag": "冷色电影感逆光",
           "lighting": "冷色逆光从侧后方照来，冷银白轮廓光勾勒主体边缘，柔和光晕、细小光尘与圆形光斑漂浮在空气中，细碎高光点缀发丝与材质表面",
+          "wide_lighting": "冷色逆光斜洒大场景形成清冷体积光柱，轻柔薄雾与空气透视拉开远近层次，柔和的大场景冷白光晕与细微光尘漫散在空气中，冷银高光轻勾景物轮廓",
           "default_palette": "silver_blue",
           "palette_hints": {
             "silver_blue": "清冷的银白与冰蓝色调",
@@ -119,6 +145,7 @@
             "moonlit": "月光般的银白与冷蓝色调"
           },
           "review_clause": "有冷色逆光轮廓光、柔和光晕、细小光尘、圆形光斑与细碎高光，整体为银白/冰蓝冷色调，无暖金色调，无明确极光、雪山或宫殿等特定场景元素",
+          "wide_review_clause": "有清冷逆光体积光柱、柔和的大场景冷白光晕、轻柔薄雾与细微光尘、冷银景物轮廓高光，整体为银白/冰蓝冷色调，无暖金色调，无明确极光、雪山或宫殿等特定场景元素",
           "forbid": [
             "暖金色",
             "暖琥珀",
@@ -135,7 +162,9 @@
           "name": "冷雪/冷色环境 + 暖金侧逆光",
           "opening_tag": "冷暖对比电影感侧逆光",
           "lighting": "低角度金色侧逆光从侧后方照来，金色轮廓光勾勒主体边缘，冷色环境与暖金阳光形成对比，细碎高光点缀发丝与材质边缘，空气中漂浮细小光尘与圆形光斑，冷蓝与暖金的对比色调，丰富光影层次",
+          "wide_lighting": "低角度暖金侧逆光斜照开阔冷色景致，形成柔和体积光柱与冷暖明暗对比，轻柔薄雾与空气透视拉开远近层次，大场景暖金光晕与微光尘埃漫散在空气中，冷蓝与暖金的对比色调，丰富光影层次",
           "review_clause": "有冷色环境与暖金侧逆光的冷暖对比、细碎高光与圆形光斑",
+          "wide_review_clause": "有冷色环境与低角度暖金侧逆光的冷暖明暗对比、柔和体积光柱、大场景暖金光晕、薄雾层次与微光尘埃",
           "forbid": [
             "明亮通透",
             "高调光",
@@ -146,7 +175,9 @@
           "name": "冷色冰晶 · 银白高调光",
           "opening_tag": "冷色电影感逆光",
           "lighting": "清冷的银白、冰蓝与淡紫色调，明亮通透的高调光，细碎高光与圆形光斑折射闪烁，柔和光晕与细小光尘漂浮在空气中，丰富光影层次",
+          "wide_lighting": "清冷的银白、冰蓝与淡紫色调，明亮通透的高调天光铺满开阔场景，轻盈冰雾与空气透视拉开远近层次，大场景柔和光晕、微光冰尘与晶莹高光折射闪烁，丰富光影层次",
           "review_clause": "银白冰蓝冷色调、明亮高调光、细碎高光与圆形光斑",
+          "wide_review_clause": "银白冰蓝冷色调、明亮通透的高调天光、大场景柔和光晕、轻盈冰雾与微光冰尘/晶莹高光，无暖金色调",
           "forbid": [
             "暖金色",
             "暖琥珀",
@@ -155,26 +186,32 @@
         },
         "aurora-night": {
           "name": "极光夜空 · 绿紫极光与星光",
-          "opening_tag": "冷色电影感逆光",
-          "lighting": "深蓝夜空中翠绿与紫粉色极光垂落，星光闪烁，环境反射出冷蓝色微光，极光与环境的冷色轮廓光勾勒主体边缘，柔和光晕、细小光尘与圆形光斑漂浮在空气中，清冷的银白、冰蓝与翠绿紫粉色调，细碎高光，丰富光影层次",
-          "review_clause": "深蓝夜空有翠绿与紫粉色极光、星光与环境冷色反光，无暖金色调",
+          "opening_tag": "极光夜空冷调柔光",
+          "lighting": "深蓝夜空中翠绿与紫粉色极光垂落，星光闪烁，头顶极光柔光洒下，发梢、肩头与衣料边缘染上柔和翠绿与淡紫极光反光，周围景物表面泛起绿紫与冷蓝色环境微光，高光柔和克制，轻柔光晕、细小光尘与微弱圆形光斑漂浮在空气中，清冷的翠绿、紫粉与冰蓝色调，细碎微光，丰富光影层次",
+          "wide_lighting": "深蓝夜空中翠绿与紫粉色极光垂落，星光闪烁，头顶极光柔光洒满开阔夜色，夜雾与空气透视拉开远近层次，周围景物与开阔地表染上绿紫与冷蓝色环境反光，高光柔和克制，大场景轻柔光晕漫散，清冷的翠绿、紫粉与冰蓝色调，丰富光影层次",
+          "review_clause": "深蓝夜空有翠绿与紫粉色极光与星光，主体及环境表面（如发梢、肩头、水面或雪地）带有与极光一致的绿紫与冷蓝环境反光而非纯白强光，光线以头顶极光柔光为主、高光柔和克制，无刺眼纯白强逆光柱、无暖金色调",
+          "wide_review_clause": "深蓝夜空有翠绿与紫粉色极光与星光，开阔地表、景物表面及画面主体带有与极光一致的绿紫与冷蓝环境反光而非纯白强光，光线以头顶极光柔光与大场景轻柔光晕为主、高光柔和克制，无刺眼纯白强逆光柱、无暖金色调",
           "forbid": [
             "暖金色",
             "暖琥珀",
             "明亮通透",
-            "高调光"
+            "高调光",
+            "冷色电影感逆光",
+            "强逆光柱"
           ]
         },
         "dark-contrast": {
           "name": "暗场高对比 · 暗色珠宝/哥特",
           "opening_tag": "暗黑幻想，电影感逆光",
           "lighting": "深暗背景中虚化的冷白灯点，锐利的边缘光勾勒主体与材质轮廓，细碎高光与圆形光斑点缀，飘散的水雾与光尘漂浮在空气中",
+          "wide_lighting": "深暗开阔场景中点缀远处冷白灯点，锐利的定向边缘光勾勒宏大景物轮廓，飘散薄雾与空气透视拉开纵深，大场景冷冽光晕与微光尘埃漫散在空气中",
           "default_palette": "red_black",
           "palette_hints": {
             "red_black": "红白轮廓光从背后与侧面打来，深黑、暗红与冷灰蓝的强烈对比色调",
             "silver_gold": "冷银白轮廓光从背后与侧面打来，暖金色光泽点缀宝石与金属切面，深暗冷银蓝与暖金的强烈对比色调"
           },
           "review_clause": "暗底强对比，轮廓光从背后与侧面打来，锐利边缘光与细碎高光、圆形光斑清晰可见",
+          "wide_review_clause": "暗底强对比，远处冷白灯点与定向边缘光勾勒宏大景物轮廓，飘散薄雾、大场景冷冽光晕与微光尘埃清晰可见",
           "forbid": [
             "明亮通透",
             "高调光",
@@ -185,18 +222,22 @@
         "overcast-cool": {
           "name": "阴天冷白漫射光 · 写实雪景",
           "opening_tag": "",
-          "lighting": "阴天漫射光均匀照亮，雪面反光自然提亮暗部，空气中漂浮细小雪粒，冷白与浅灰蓝色调",
+          "lighting": "厚重灰白阴云铺满天空，阴天均匀漫射光照亮人物与雪景，无直射阳光，面部与衣物明暗低反差柔和过渡，雪地呈现柔和漫射阴影、无清晰方向性树影或硬阴影，雪面漫反光自然提亮暗部，空气中漂浮细小雪粒，冷白与低饱和冷灰色调",
+          "wide_lighting": "厚重灰白阴云铺满天空，阴天均匀漫射光笼罩开阔雪景，无直射阳光，景物明暗低反差柔和过渡，雪地呈现柔和漫射阴影、无清晰方向性树影或硬阴影，远景薄雪雾与空气透视拉开层次，空气中漂浮细小雪粒，冷白与低饱和冷灰色调",
           "allowed_medium": [
             "photo_real"
           ],
-          "review_clause": "阴天漫射光、冷白与浅灰蓝色调、自然光影层次，无逆光轮廓光或圆形光斑",
+          "review_clause": "灰白阴云铺满的阴天而非晴朗蓝天，阴天均匀漫射光，无直射日光、无清晰方向性树影或硬阴影，面部与衣物明暗低反差柔和过渡，冷白与低饱和冷灰/浅灰蓝色调、自然光影层次，无逆光轮廓光或圆形光斑",
+          "wide_review_clause": "灰白阴云铺满的阴天而非晴朗蓝天，阴天均匀漫射光笼罩开阔雪景，无直射日光、无清晰方向性树影或硬阴影，景物明暗低反差柔和过渡，有薄雪雾与空气透视层次、细小雪粒，整体冷白与低饱和冷灰/浅灰蓝色调，无逆光轮廓光、体积光柱或圆形光斑",
           "forbid": [
             "逆光",
             "轮廓光",
             "圆形光斑",
             "暖金色",
             "厚涂",
-            "线稿"
+            "线稿",
+            "晴朗蓝天",
+            "晴天阳光"
           ]
         }
       },
@@ -215,9 +256,10 @@
         },
         "wide": {
           "name": "横幅大场景",
-          "width": 1280,
-          "height": 720,
-          "suffix": "细腻背景细节，电影感广角大场景"
+          "width": 1536,
+          "height": 864,
+          "suffix": "细腻背景细节，电影感广角大场景",
+          "review_note": "广角大场景构图、纵深与空气透视及背景细节清晰"
         }
       }
     },
@@ -239,33 +281,187 @@
         "source_image": "20261226-041907-adb48f3a"
       }
     },
-    "assembly_rule": "1) 选 preset（默认 cool-backlight：冷色系，不写极光）或直接指定 medium + light_mood + shot，三轴各取 1 项；有 palette_hints 的光调取 preset.palette，未写时用 default_palette。2) 按中文顺序拼接：[medium 开头：若 shot=wide 且 medium=anime 用 wide_opening，否则用 opening；preset 有 flavor 时改用 flavors[flavor].opening] + [light_mood.opening_tag，overcast-cool 为空则省略] + 「。」+ [新题材主体、动作、服饰材质与环境 + 画内具体光源出处] + 「。」+ [light_mood.lighting]；若该光调有 palette_hints，接「，」+ palette_hints[palette] + 「，丰富光影层次」；再接「，」+ [medium.finish；若 flavor 有 finish 则替换之] + 「，」+ [shot.suffix] + 「。」。3) 不写抽象词「极光旧梦」，不把样张旧道具（沙发、酒杯、气窗、玻璃屋顶、冰晶枪、雪松林、金顶宫殿、海面、雨珠宝石甲胄等）带入新题材，光源载体由新题材环境提供。4) 拼好后检查 forbid：取 medium.forbid + light_mood.forbid + preset.forbid（若有）的并集，正向 prompt 中不得出现其中任何词；二次元、半写实、写实摄影不混写，暖金/冷色逆光/冷高调/极光/暗场/阴天漫射光不混写，写实档不得写厚涂、线稿、逆光、轮廓光、圆形光斑。默认 cool-backlight 与普通冷色系不写极光，也不带暖金色/暖琥珀；极光只在 light_mood 选 aurora-night 或用户明确要极光夜空时出现；只有 warm-backlight 是暖色系。5) 各词块已含胶片颗粒、浅景深与光斑（overcast-cool 除外），不重复追加；总长控制在 160–260 汉字（安全低于 512 token）；分辨率以 shot 轴 width/height 为准（默认 square 1024×1024；用户指定画幅时覆盖 preset 的 shot，指定高分辨率时覆盖尺寸，单边 ≤2048、面积 ≤4,194,304；顶层 width/height 同样为默认 1024×1024，基准样张为 1536×1920）；用户指定景别时替换 shot.suffix 的景别词但保留浅景深（wide 除外）。6) review_prompt 用对应 medium.review_clause + light_mood.review_clause + 新题材要点逐项写；photo_real 只写「整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂」，不要判断「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain。"
+    "auto_select": {
+      "enabled": true,
+      "fallback_preset": "cool-backlight",
+      "principle": "由 Pi 按题材语义在 axes（medium × light_mood × shot）中选出唯一组合；下列场景与示例仅供语义理解，不要求字面命中。",
+      "precedence": [
+        "先剥离模板名「极光旧梦」，再识别用户的显式要求与否定要求（如不要极光、无北极光、不要暖金）。",
+        "用户显式指定的预设、任一轴、画幅/比例、像素尺寸或任意本机可用 LoRA ID/强度（含显式关闭，不受 lora_options 5 项限制）优先。覆盖预设或任一轴后，按两条独立规则重算并依 axes 的 allowed_medium 与 forbid 复核：A) 无论是否显式指定 LoRA，始终重算不兼容的 palette/flavor（光调改变须从新光调的 palette_hints 重选或清空 palette，切离 semi_real 须丢弃 flavor）；B) 仅在未显式指定 LoRA 时自动重算轴级默认 LoRA（如切入 photo_real 改用 lora_options.none），显式指定的 LoRA ID/强度或关闭状态保持不变；若显式指定 LoRA 与所选媒介/风格互斥，先说明冲突与替代方案。",
+        "多线索按「用户显式要求 > 题材主体本质与具体场景 > 氛围修饰」综合判断，确保结果唯一；自动选轴遇不兼容组合时改选兼容候选，仅当用户显式提出互斥要求时先说明冲突并提供替代方案，不强行拼词。",
+        "题材无明确光色或媒介线索、或无法确定时，回落到 fallback_preset（cool-backlight：semi_real + cool-cinematic + silver_blue + square 1024×1024，不写极光）。"
+      ],
+      "constraints": [
+        "媒介、光调、画幅各选 1 项，不混写不同媒介或光色，也不得违反所选轴的 forbid 与 allowed_medium。",
+        "overcast-cool 仅与 photo_real 互配（其余光调在默认非 wide 语境下含圆形光斑，与 photo_real.forbid 冲突，且其电影感逆光/强光效亦非本模板写实雪景档），且在本模板只用于真正的写实雪景/阴天雪景；photo_real 默认不启用 LoRA（lora_options.none），不沿用 impasto 0.8，需要更强人像摄影感时可选 photo_portrait（aw-portrait 0.7）；不得仅凭「雪纺、雪白」等材质或颜色词推断雪景（如室内雪白服饰的写实摄影仍属非雪景冲突），但若有独立明确的雪景环境语义（雪原、雪地、降雪等，例如真实雪地里的雪白服饰摄影），仍可正常选择 photo_real + overcast-cool；非雪景写实摄影应先说明冲突，建议改用 semi_real（可配 flavor=cg）或脱离本模板改用 aw-portrait。",
+        "半写实/2.5D/超写实细节/二次元语境优先于字面「写实」误判，不要误选 photo_real；切离 semi_real 时必须丢弃 flavor；flavor=oil 沿用 impasto 0.8 并强调油画笔触与立体体积过渡，不配 clean_line（anime LoRA）或细腻线稿，干净日系线稿向改选 anime + clean_line。",
+        "模板名「极光旧梦」不是极光线索；仅当题材语义明确需要极光夜空或用户明确要极光时才选 aurora-night，普通夜空/极地星空或「不要极光/无北极光」等否定要求必须排除 aurora-night；同理否定暖金/暖色时排除暖金光调（warm-golden、cold-warm-contrast 及 dark-contrast 的 silver_gold）。",
+        "不要选出 forbid 或 review_clause 会否定用户必需主体的光调（例如 cool-cinematic 排斥雪山、宫殿与极光，主体含雪山或宫殿时不得落入 cool-cinematic，包括兜底，按语境改选 cold-warm-contrast、frost-highkey、dark-contrast 或 aurora-night 等兼容光调）。",
+        "画幅与尺寸联动：显式像素尺寸（512–2048、16 倍数、面积 ≤4,194,304）> 显式比例/版式别名（按 local.md 比例尺寸表同步确定 shot 与合法宽高，勿沿用 1024×1280）> 显式方向词（竖幅/横幅优先于头像等默认方幅线索）> 构图形态语义 > 默认 square（1024×1024）。"
+      ],
+      "light_mood_guide": {
+        "cool-cinematic": {
+          "when": "清冷人像、月夜室内/花房/雨雾、银白冰蓝/冷青/淡紫冷调逆光等非极光冷色题材，也是无明确线索时的默认光调（示例仅供参考）。",
+          "default_medium": "semi_real",
+          "palettes": {
+            "silver_blue": "默认清冷银白与冰蓝",
+            "lavender": "淡紫/薰衣草/紫罗兰等冷紫语境",
+            "teal_silver": "青蓝/深海/雨雾/冷青水岸语境",
+            "moonlit": "月光/月夜静谧银蓝语境"
+          },
+          "caution": "不含暖金、不含极光；因 forbid/review_clause 排除雪山、宫殿与极光，主体含雪山或宫殿时不可选（包括兜底）。"
+        },
+        "warm-golden": {
+          "when": "暖金逆光、黄昏夕阳、午后窗光、林间光柱、海边日落或童话复古暖光等暖色题材（示例仅供参考）。",
+          "default_medium": "semi_real",
+          "palettes": {
+            "amber": "默认暖琥珀棕（黄昏室内、书房、咖啡馆、秋日暖阳等）",
+            "pastel": "童话、洛丽塔、复古胶片或暖粉金花园（semi_real 下可配 flavor=oil）",
+            "teal_gold": "海边夕阳、暮色海面或青蓝暖金旷野（semi_real 下可配 flavor=oil）",
+            "fresh_green": "清晨林间光柱、草木森林或动画电影大场景（二次元广角大场景可配 anime + wide）"
+          },
+          "caution": "不与冷色逆光或阴天漫射混写；用户否定暖金/暖色时排除。"
+        },
+        "cold-warm-contrast": {
+          "when": "雪山/冰原/冬日仙侠古风、金顶宫殿或寒冬暖阳等冷色环境配低角度暖金侧逆光，也作为常规雪山/宫殿避开 cool-cinematic 时的优先光调（示例仅供参考）。",
+          "default_medium": "semi_real",
+          "caution": "保留冷蓝环境与暖金侧逆光对比，不写明亮通透/高调光；用户明确不要暖金或纯冷雪山/冰宫时改选 frost-highkey。"
+        },
+        "frost-highkey": {
+          "when": "冷色冰晶、纯白冰雪魔法、明亮通透的银白冰蓝高调光，或明确不要暖金/纯冷的雪山与冰宫题材（二次元冰晶高调可配 anime；示例仅供参考）。",
+          "default_medium": "semi_real",
+          "caution": "明亮高调、无暖金；暗场或浓重夜景慎用。"
+        },
+        "aurora-night": {
+          "when": "仅当题材语义明确呈现极光夜空（如绿紫极光幕、极光下雪原/冰湖）或用户明确要求极光时选用（示例仅供参考）。",
+          "default_medium": "semi_real",
+          "caution": "使用专属 opening_tag「极光夜空冷调柔光」，以头顶极光柔光及发梢、肩头、水面/雪地的绿紫冷蓝环境反光为主，发梢与衣料边缘优先染上柔和翠绿与淡紫极光反光、高光柔和克制，避免纯白过曝与银白主导；不套用「冷色电影感逆光」或强逆光柱。模板名「极光旧梦」不触发本档；普通星空/极地夜空不触发；任何「不要极光/无北极光」等否定表达必须排除本档；不含暖金与高调光。"
+        },
+        "dark-contrast": {
+          "when": "暗场高对比、暗黑幻想、哥特废墟/红黑轮廓光，或暗夜/雨夜珠宝、宝石与金属甲胄特写（示例仅供参考）。",
+          "default_medium": "semi_real",
+          "palettes": {
+            "red_black": "默认红白/红黑暗场哥特与戏剧逆光（不带暖金色；强调繁复黑金哥特线稿时可选 lora_options.ornate_gothic）",
+            "silver_gold": "暗夜珠宝、宝石与金属甲胄，冷银蓝暗底配暖金切面光泽（semi_real 下建议配 flavor=cg）"
+          },
+          "caution": "忌明亮通透/高调/清新词；red_black 避免暖金色，silver_gold 仅用于宝石/金属暖金切面且用户未否定暖金时。"
+        },
+        "overcast-cool": {
+          "when": "仅用于真正的写实摄影雪景或阴天雪景人像（示例仅供参考）。",
+          "default_medium": "photo_real",
+          "caution": "必须显式写出厚重灰白阴云铺满天空、无直射阳光、雪地无清晰方向性树影/硬阴影及低反差柔和过渡等正向可见锚点，避免被晴天先验带偏。固定含雪面反光与细小雪粒，仅允许 photo_real（默认不选 LoRA，可选 photo_portrait）；仅用于有独立明确雪景环境语义（雪原、雪地、降雪等）的写实摄影，不得仅凭「雪纺/雪白」等材质或颜色词推断雪景（如室内雪白服饰不套用，真实雪地里的雪白服饰仍可正常选用），不写逆光、轮廓光、圆形光斑、晴朗蓝天、晴天阳光、厚涂与线稿。"
+        }
+      },
+      "medium_guide": {
+        "default": "semi_real",
+        "lora_precedence": "用户显式指定的任意本机可用 LoRA ID/强度或显式关闭（不受 lora_options 5 项限制，互斥时先说明冲突） > 自动选择时在 style_recipe.lora_options 中单选：题材匹配的可选 lora_options（clean_line / ornate_gothic / photo_portrait） > 所选 medium.default_lora_option（photo_real 为 none，semi_real/anime 为 default） > style_recipe.defaults（impasto 0.8）。",
+        "choices": {
+          "semi_real": "默认半写实 2.5D 厚涂插画/CG（非 wide 保留立体五官与自然明暗体积锚点，避免滑向纯二次元 CG；wide 改用 wide_finish 与 wide_review_clause，避免空镜硬塞人像词；默认 lora_options.default=impasto 0.8）；优先于字面「写实」误判（如半写实、超写实细节）。",
+          "anime": "二次元、动漫、轻小说或动画电影背景语境（默认 lora_options.default=impasto 0.8，强调干净日系线稿时可选 clean_line=anime 0.8；配 wide 时自动用 wide_opening、wide_finish 与 wide_review_clause）；无 flavor，切入时丢弃 flavor。",
+          "photo_real": "仅用于真实雪景/阴天雪景写实摄影，与 overcast-cool 互绑（默认 lora_options.none 不选 LoRA，不沿用 impasto 0.8；需更强摄影人像质感可选 photo_portrait=aw-portrait 0.7）；非 wide 人像保留真实皮肤开场与 portrait_suffix，wide 改用不含人体词的 wide_opening、wide_finish 与 wide_review_clause；无 flavor，非雪景写实摄影不强行套用。"
+        },
+        "semi_real_flavors": {
+          "oil": "仅 semi_real 可用，适合童话复古胶片、暖粉金花园或海边夕阳油画感；沿用 impasto 0.8，强调油画笔触与体积过渡，不配 clean_line（anime LoRA）或细腻线稿。",
+          "cg": "仅 semi_real 可用，适合精雕厚涂 CG、暗夜珠宝与金属甲胄质感；沿用 impasto 0.8，保留立体五官与自然明暗体积锚点。"
+        },
+        "lora_options": {
+          "default": "impasto 0.8：默认覆盖两个 preset 以及 semi_real（含 flavor=oil/cg）与厚涂 anime；不用于 photo_real。",
+          "clean_line": "anime 0.8：仅用户要求或题材强调干净日系线稿的 anime 档可选；不与 semi_real（尤其 flavor=oil）或 photo_real 混用。",
+          "ornate_gothic": "gothic-lines 0.8：仅用户要求或题材强调繁复黑金哥特线稿与镂空纹饰的 semi_real/anime 档可选；不用于 photo_real。",
+          "none": "不启用 LoRA（调用工具时省略 lora 与 lora_scale）：photo_real 默认项，避免 impasto 破坏写实摄影质感。",
+          "photo_portrait": "aw-portrait 0.7：photo_real 需要更强真实人像摄影与皮肤质感时可选（先查 status.loras available=true）。"
+        }
+      },
+      "shot_guide": {
+        "default": "square",
+        "choices": {
+          "square": "默认 1:1（1024×1024），适合半身人像、近景特写、无方向线索的头像及常规单人画面。",
+          "portrait": "竖幅（默认 1024×1280），适合显式竖幅/竖版需求、全身立绘或纵向构图；显式「竖幅头像」时优先生效。",
+          "wide": "横幅大场景（默认 1536×864，对齐 16:9），适合显式横幅/宽屏需求、全景/远景/空镜/动画电影大场景；自动改用 wide_opening（若当前 medium 存在）、wide_lighting、wide_finish 与 wide_review_clause，光效按所选光调区分（如逆光/夜空保留体积光柱或大场景光晕，overcast-cool 仅保留阴天漫射光与薄雪雾）；不塞发丝/露珠/圆形光斑或无人空镜中的人体人像词，不写浅景深。"
+        },
+        "aspect_ratios": {
+          "1:1": {
+            "shot": "square",
+            "width": 1024,
+            "height": 1024
+          },
+          "4:5": {
+            "shot": "portrait",
+            "width": 1024,
+            "height": 1280
+          },
+          "3:4": {
+            "shot": "portrait",
+            "width": 960,
+            "height": 1280
+          },
+          "2:3": {
+            "shot": "portrait",
+            "width": 1024,
+            "height": 1536
+          },
+          "9:16": {
+            "shot": "portrait",
+            "width": 864,
+            "height": 1536
+          },
+          "5:4": {
+            "shot": "wide",
+            "width": 1280,
+            "height": 1024
+          },
+          "4:3": {
+            "shot": "wide",
+            "width": 1280,
+            "height": 960
+          },
+          "3:2": {
+            "shot": "wide",
+            "width": 1536,
+            "height": 1024
+          },
+          "16:9": {
+            "shot": "wide",
+            "width": 1536,
+            "height": 864
+          }
+        },
+        "note": "显式像素尺寸（512–2048、16 倍数、面积 ≤4,194,304）最优先，并按宽高方向选 shot；给定比例或常见版式（如竖版海报 2:3、手机壁纸 9:16、宽屏 16:9）时按 aspect_ratios（对齐 .pi/skills/z-image/references/local.md）同时设 shot 与宽高，勿沿用 1024×1280；显式竖幅/横幅方向优先于头像等默认方幅线索；仅给方向或构图线索时按 axes.shot 默认尺寸；无线索默认 square 1024×1024。"
+      }
+    },
+    "assembly_rule": "1) 选轴、LoRA 与覆写：先剥离模板名「极光旧梦」并识别显式与否定要求。用户明确指定 preset（cool-backlight / warm-backlight）、任一轴、画幅/比例、像素尺寸或任意本机可用 LoRA ID/强度（含显式关闭，需确认 status.loras available=true，不受 lora_options 5 项限制）时优先服从；覆盖预设或任一轴后按两条独立规则重算：A) 无论是否显式指定 LoRA，始终重算不兼容的 palette/flavor（光调改变须从新光调的 palette_hints 重选或清空 palette，切离 semi_real 须丢弃 flavor）；B) 仅在未显式指定 LoRA 时自动重算轴级默认 LoRA（如切入 photo_real 改用 lora_options.none），显式指定的 LoRA ID/强度或关闭状态保持不变。LoRA 优先级：用户显式指定的任意本机可用 LoRA ID/强度或显式关闭（不受 lora_options 限制） > 自动选择时在 style_recipe.lora_options 中单选：题材匹配的可选 lora_options（clean_line / ornate_gothic / photo_portrait） > 所选 medium.default_lora_option（photo_real 为 none，semi_real/anime 为 default） > style_recipe.defaults（impasto 0.8）；若用户显式要求与所选媒介/风格互斥（如 photo_real 上叠 impasto 或 flavor=oil 上叠 clean_line/anime），先说明冲突与替代方案。否则按 style_recipe.auto_select 语义选出唯一的 medium × light_mood × shot（含所需 palette/flavor）；无明确线索或无法确定时回落 default_preset（cool-backlight：semi_real + cool-cinematic + silver_blue + square 1024×1024，不写极光）；若用户显式提出互斥要求（如非雪景写实摄影、photo_real 配非 overcast-cool 光调），先说明冲突与替代方案，不强行拼词。2) 按中文顺序拼接：[medium 开头：若 shot=wide 且当前 medium 存在 wide_opening（如 anime、photo_real）则用 wide_opening，否则用 opening；所选方案含 flavor 且当前 medium.flavors 包含该 key 时改用 flavors[flavor].opening] + [light_mood.opening_tag，overcast-cool 为空则省略；aurora-night 用专属「极光夜空冷调柔光」] + 「。」+ [新题材主体、动作、材质与环境 + 画内具体光源出处] + 「。」+ [light_mood 词块：shot=wide 且存在 wide_lighting 时用 wide_lighting，否则用 lighting]；若该光调有 palette_hints，接「，」+ palette_hints[palette] + 「，丰富光影层次」；再接「，」+ [medium 收尾：shot=wide 时优先用 flavor.wide_finish 或 medium.wide_finish，否则用 flavor.finish 或 medium.finish] + 「，」+ [构图后缀：shot≠wide 且 medium=photo_real 存在 portrait_suffix 时用 portrait_suffix，否则用 shot.suffix] + 「。」。3) 不写抽象词「极光旧梦」，不把样张旧道具（沙发、酒杯、气窗、玻璃屋顶、冰晶枪、雪松林、金顶宫殿、海面、雨珠宝石甲胄等）带入新题材，光源载体由新题材环境提供；shot=wide 时避免写入「发丝/露珠/圆形光斑」等微距人像词，也避免在无人空镜中塞入「真实皮肤/五官/发丝/服饰/面部/人像」等人体词，光效严格随所选 light_mood.wide_lighting（如 overcast-cool 不写体积光柱或大场景光晕）。4) 拼好后检查 forbid 与主体一致性：取 medium.forbid + light_mood.forbid + preset.forbid（若有）的并集，正向 prompt 中不得出现其中任何词；遵守 allowed_medium（overcast-cool 仅配 photo_real 且仅限真实雪景/阴天雪景），确保所选光调的 forbid/review_clause/wide_review_clause 不否定用户必需主体（如雪山/宫殿不落入 cool-cinematic）；二次元、半写实、写实摄影不混写，暖金/冷色逆光/冷高调/极光/暗场/阴天漫射光不混写，flavor=oil 不写细腻线稿也不配 clean_line，写实档不得写厚涂、线稿、逆光、轮廓光、圆形光斑、晴朗蓝天或晴天阳光，dark-contrast 选 red_black 时避免暖金色；默认 cool-backlight 与普通冷色系不写极光也不带暖金，aurora-night 仅在语义明确要极光且未被否定时选用且不写「冷色电影感逆光」或强逆光柱。5) 胶片颗粒已由各轴词块统一提供（semi_real/anime 见 finish 与 wide_finish，photo_real 见 opening 与 wide_opening），浅景深由非 wide 构图后缀提供（wide 除外），圆形光斑由非 overcast-cool 的常规 lighting 提供（overcast-cool 与 wide 除外），均不重复追加；总长控制在 160–260 汉字（安全低于 512 token）；分辨率按 auto_select.shot_guide 确定：显式像素尺寸（单边 512–2048、16 倍数、面积 ≤4,194,304）> 显式比例/版式别名（按 aspect_ratios 对齐 .pi/skills/z-image/references/local.md 同时设 shot 与宽高，如 3:4 为 960×1280、2:3 为 1024×1536、9:16 为 864×1536、16:9 为 1536×864，勿沿用 1024×1280）> 显式方向词（竖幅/横幅优先于头像）> 构图形态语义（wide 默认 1536×864，portrait 默认 1024×1280）> 默认 square 1024×1024；顶层 width/height 为默认 1024×1024，基准样张为 1536×1920；用户指定景别时替换构图后缀的景别词但保留浅景深（wide 除外）。6) review_prompt：常规（square/portrait）用 medium.review_clause + light_mood.review_clause + 新题材要点逐项写；shot=wide 时改用 medium.wide_review_clause + light_mood.wide_review_clause + shot.wide.review_note + 新题材要点（不再拼入含圆形光斑或人像词的原 review_clause，光效完全由 light_mood.wide_review_clause 分别核查，如 overcast-cool 仅核查阴天漫射光、薄雪雾、低反差、无直射日光与硬树影）。photo_real（含 review_clause 与 wide_review_clause）均不要判断「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain；overcast-cool 须包含可判伪的「灰白阴天而非晴朗蓝天、无直射日光、无清晰方向性树影或硬阴影」；aurora-night 须核查「无刺眼纯白强逆光柱、带有与极光一致的绿紫冷蓝环境反光」；若 wide 画面确有人物，可将人物特征作为新题材要点单独核查。"
   },
   "swap_hints": {
-    "换任意题材（默认用法）": "读取 preset（默认 cool-backlight：半写实 2.5D + 冷色电影感逆光 + 银白冰蓝 + 1:1 方幅，无极光），按 style_recipe.assembly_rule 拼接：固定词块只取对应 medium/light_mood/shot 轴，整段替换新题材的人物、动作、服饰材质、环境与画内具体光源出处，并按新题材与 review_clause 重写 review_prompt；不要把样张旧道具带入新画面。",
-    "换光效风味": "按题材选 preset：cool-backlight（默认，半写实冷色逆光，银白冰蓝，无极光）/ warm-backlight（暖色可选，半写实暖金）。也可直接混搭三轴（medium / light_mood / shot），换档只换轴，不要把暖金与冷色逆光、写实与非写实词混写；默认冷色档不写极光，只有 light_mood=aurora-night 或用户明确要极光时才写极光；暖金逆光用 warm-golden，palette 按题材选 amber / pastel / teal_gold / fresh_green，不要把冷色词带进来；两个 preset 均默认 1:1 方幅（1024×1024）。",
-    "换画幅": "用 shot 轴 square（默认 1024×1024，浅景深半身）、portrait（1024×1280，浅景深半身）或 wide（1280×720，广角大场景、不写浅景深）；需要更高分辨率时按比例放大并保持 16 的整数倍（竖幅 1536×1920 已实测可用，耗时约 250 秒），单边不超过 2048、面积不超过 4,194,304 像素，并同步改景别或画幅词。",
-    "换 LoRA 变体": "在 style_recipe.lora_options 中按线稿干净度或哥特繁复度切换，单次只能选 1 项；当前两个 preset 均默认 impasto 0.8。",
+    "换任意题材（默认用法）": "用户只说「极光旧梦」并描述新题材时，由 Pi 按 style_recipe.auto_select 语义选择 medium × light_mood × shot（含所需 palette/flavor 与轴级默认 LoRA）：优先服从显式 preset/轴/比例/尺寸/任意本机可用 LoRA 与否定要求（覆盖预设/轴后始终重算不兼容的 palette/flavor，不受显式 LoRA 豁免；轴级默认 LoRA 仅在未显式指定 LoRA 时自动重算，如切入 photo_real 默认不启用 LoRA，显式指定的 LoRA ID/强度或关闭状态保持不变），多线索按「显式要求 > 主体本质与具体场景 > 氛围修饰」判断，无明确线索时回落到 cool-backlight（1:1 方幅，无极光）。按 style_recipe.assembly_rule 拼接（wide 改用 wide_opening/wide_lighting/wide_finish）并重写 review_prompt（wide 改用 medium.wide_review_clause + light_mood.wide_review_clause + shot.wide.review_note），不要带入样张旧道具。",
+    "换光效风味": "预设仅保留 2 个 1:1 方幅档：cool-backlight（默认，半写实冷色逆光，银白冰蓝，无极光）与 warm-backlight（暖色可选，半写实暖金）。其余题材按 style_recipe.auto_select.light_mood_guide 在 7 种 light_mood 中语义选用，严格遵守 allowed_medium 与 forbid（overcast-cool 仅配 photo_real 且仅限有独立明确雪景环境的真实雪景，需带厚重灰白阴云/无直射阳光/无硬树影锚点，不得仅凭「雪纺/雪白」等材质或颜色词推断雪景；aurora-night 用专属极光夜空冷调柔光，不复用「冷色电影感逆光」；模板名与普通星空不触发 aurora-night；否定极光/暖金时排除对应光调；雪山/宫殿不落入 cool-cinematic）；不混写媒介与光色。",
+    "换画幅": "按 style_recipe.auto_select.shot_guide 决定 shot 与尺寸：显式像素尺寸（512–2048、16 倍数、面积 ≤4,194,304）最优先；显式比例或版式（如 3:4→960×1280、2:3→1024×1536、9:16→864×1536、16:9→1536×864，对齐 .pi/skills/z-image/references/local.md）同步设置 shot 与宽高，勿沿用 1024×1280；显式竖幅/横幅优先于头像等默认方幅线索；仅给方向或构图语义时用 shot 轴默认尺寸（square 1024×1024、portrait 1024×1280、wide 1536×864），无线索默认 square（1024×1024）。切入 wide 时自动改用 wide_opening（若存在）/wide_lighting/wide_finish 与 wide_review_clause（不塞发丝/露珠/圆形光斑或无人空镜的人体人像词，光效随各光调区分），竖幅 1536×1920 已实测可用（耗时约 250 秒），并同步改景别或画幅词。",
+    "换 LoRA 变体": "用户显式指定的任意本机可用 LoRA ID（如 detail 0.4、xianxia 等）、自定义强度或显式关闭直接优先，不受 lora_options 5 项限制（先查 status.loras available=true，与媒介/风格互斥时先说明冲突）。仅在未显式指定、需要自动选择时才在 style_recipe.lora_options 中单选：semi_real（含 flavor=oil/cg）与厚涂 anime 默认 default（impasto 0.8）；photo_real 默认 none（不启用 LoRA，省略参数），需要更强人像摄影与皮肤质感时可选 photo_portrait（aw-portrait 0.7）；clean_line（anime 0.8）仅用于干净日系线稿的 anime 档（不配 flavor=oil）；ornate_gothic（gothic-lines 0.8）仅用于繁复黑金哥特线稿向。",
     "微调基准样张": "仅要基于当前默认样张微调时：只改主体或环境光源出处那一段（月夜玻璃花房、银白长发少女、星象仪与桌上物件），其余按 style_recipe 拼出的词块保留；基准样张原文见顶层 prompt。"
   },
   "lessons": [
-    "默认只说「极光旧梦」走 cool-backlight：半写实 2.5D + 冷色电影感逆光 + 银白冰蓝 + 1:1 方幅；冷色系默认不写极光，只有明确要极光夜空时才用 aurora-night。",
-    "默认冷色档只用冷色逆光、冷银白轮廓光、柔和光晕、光尘与圆形光斑；不要带暖金色/暖琥珀，也不要把极光、雪山宫殿等特定场景写成默认。",
+    "用户只说「极光旧梦」并描述新题材时，按 style_recipe.auto_select 由 Pi 语义选轴（显式要求 > 主体本质与具体场景 > 氛围修饰）；无明确线索时回落到 cool-backlight（半写实 2.5D + 冷色电影感逆光 + 银白冰蓝 + 1:1 方幅，不写极光）。",
+    "模板名「极光旧梦」不是极光线索：只有语义明确要极光夜空或用户明确要求极光时才选 aurora-night；普通夜空/极地星空及「不要极光/无北极光」等否定要求必须排除 aurora-night，否定暖金/暖色时排除 warm-golden、cold-warm-contrast 与 dark-contrast 的 silver_gold。",
+    "覆盖预设或任一轴后按两条独立规则重算：A) 无论是否显式指定 LoRA，始终重算不兼容的 palette/flavor（光调改变改用新光调的 palette_hints 或清空，切离 semi_real 丢弃 flavor）；B) 仅在未显式指定 LoRA 时自动重算轴级默认 LoRA（如切入 photo_real 改用 lora_options.none 而非沿用 impasto 0.8），显式指定的 LoRA ID/强度或关闭状态保持不变。显式互斥要求先说明冲突与替代方案，不要强行拼词。",
+    "overcast-cool 与 photo_real 互绑，且在本模板只用于有独立明确雪景环境（雪原、雪地、降雪等）的写实雪景/阴天雪景；不得仅凭「雪纺/雪白」等材质或颜色词推断雪景（如室内雪白服饰属非雪景不套用，但真实雪地里的雪白服饰仍可正常选 photo_real + overcast-cool）；半写实/二次元语境优先于字面「写实」误判。",
+    "不要选出 forbid 或 review_clause 会否定用户必需主体的光调：cool-cinematic 排斥雪山、宫殿与极光，主体含雪山或宫殿时不得落入 cool-cinematic（含兜底），按语境改选 cold-warm-contrast（常规/暖阳）或 frost-highkey（纯冷/不要暖金）。",
+    "显式比例（3:4/2:3/9:16/16:9 等）须按 local.md 比例尺寸表同步确定 shot 与合法宽高（如 960×1280、1024×1536、864×1536、1536×864），勿只改构图词却沿用 1024×1280；显式竖幅/横幅优先于头像等默认方幅线索；shot.wide 默认尺寸已对齐 16:9 为 1536×864。",
     "媒介、光色、画幅三轴各取 1 个，不可把二次元、半写实、写实摄影或暖金/冷色逆光/冷高调/极光/暗场/阴天漫射混写，否则会互相稀释漂移。",
-    "半写实档开头写「半写实厚涂插画」或 flavor=cg 的「半写实厚涂CG」，结尾带「发丝根根分明，服饰与材质纹理精致，厚涂质感，柔和胶片颗粒」，否则 impasto 会退回纯二次元。",
+    "半写实档开头写「半写实厚涂插画」或 flavor=cg 的「半写实厚涂CG」，结尾带「立体五官与自然明暗体积，发丝根根分明，服饰与材质纹理精致，厚涂质感，柔和胶片颗粒」（wide 用 wide_finish），既防止 impasto 退回纯二次元，也避免银发奇幻题材滑向纯二次元 CG。",
+    "flavor=oil 与 anime/clean_line 边界：flavor=oil 沿用 impasto 0.8，强调复古油画笔触与体积过渡，不配 clean_line（anime LoRA）也不写细腻线稿；想要干净日系线稿改用 medium=anime + clean_line。",
     "参考图里 2.5D 半写实厚涂最吃香：细节密度靠发丝、毛领/薄纱/金属切面、细碎高光与圆形光斑，不要只堆「高清、唯美」。",
-    "出片重心放在光线与镜头：逆光轮廓光 + 柔和光晕 + 细小光尘 + 圆形光斑 + 浅景深/胶片颗粒；写实摄影阴天漫射档除外。",
+    "出片重心放在光线与镜头：胶片颗粒由 finish/wide_finish（photo_real 为 opening/wide_opening）统一提供；逆光轮廓光、柔和光晕、细小光尘、圆形光斑与浅景深按常规人像档选用（写实摄影阴天漫射档与 wide 广角大场景按各自词块差异化处理）。",
+    "wide 广角大场景使用 wide_opening（若存在）、wide_lighting、wide_finish 与 medium/light_mood 各自的 wide_review_clause + shot.wide.review_note；光效按所选光调区分（逆光/夜空保留体积光柱或大场景光晕，overcast-cool 仅保留阴天漫射光、薄雪雾与空气透视，不附加体积光柱/大场景光晕）；避免把「发丝/露珠/圆形光斑」或无人空镜中的人体人像词塞进大场景。",
     "画内必须有明确光源出处（气窗、玻璃花房、破玻璃屋顶、雪峰金顶、海面落日、雨夜空灯），词块只写光效，光源载体由新题材环境提供。",
     "暖金逆光用 warm-golden，palette 按题材选 amber / pastel / teal_gold / fresh_green；不要把冷色词带进来。",
-    "cold-warm-contrast：opening tag 是「冷暖对比电影感侧逆光」，保留冷蓝环境与暖金低角度侧逆光对比，不写明亮通透/高调光；载体写清金顶宫殿、毛领大氅与红绳木牌。",
-    "极光夜空仅在明确要极光时用 aurora-night：深蓝夜空翠绿紫粉极光 + 星光 + 雪地或水面冷色反光，去暖金色/暖琥珀/明亮通透。",
-    "暗色珠宝用 semi_real + flavor=cg + dark-contrast + silver_gold：冷银白轮廓光 + 暖金高光点缀宝石与金属切面 + 深暗冷银蓝，载体写雨夜冷白灯点、雨珠与宝石甲胄；哥特暗场用 dark-contrast + palette=red_black（红白轮廓光，不留暖金色）。",
-    "写实雪景用 photo_real + overcast-cool：写实摄影、真实皮肤质感、阴天漫射光、雪面反光、冷白浅灰蓝；不写二次元、厚涂、线稿、逆光、轮廓光与圆形光斑。",
-    "写实档复核写「整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂」即可，不要问「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain。",
+    "cold-warm-contrast：opening tag 是「冷暖对比电影感侧逆光」，保留冷蓝环境与暖金低角度侧逆光对比，不写明亮通透/高调光；原样张曾用金顶宫殿、毛领大氅与红绳木牌作光源与材质载体，仅为样张示例、仅新题材需要时使用，换题材时应改用新场景自身载体。",
+    "极光夜空仅在明确要极光时用 aurora-night：专属 opening_tag「极光夜空冷调柔光」，不再强制复用「冷色电影感逆光」；强调深蓝夜空翠绿紫粉极光 + 星光 + 头顶极光柔光 + 发梢/肩头/水面或雪地的绿紫冷蓝环境反光，优先让发梢与衣料边缘染上柔和翠绿淡紫反光、高光柔和克制，避免纯白过曝与银白主导及硬造刺眼纯白强逆光柱，去暖金色/暖琥珀/明亮通透。",
+    "暗色珠宝用 semi_real + flavor=cg + dark-contrast + silver_gold：冷银白轮廓光 + 暖金高光点缀宝石与金属切面 + 深暗冷银蓝（原样张曾用雨夜冷白灯点、雨珠与宝石甲胄作载体，仅为样张示例、仅新题材需要时使用，新画面按题材写对应暗景光源与材质）；哥特暗场用 dark-contrast + palette=red_black（红白轮廓光，不留暖金色）。",
+    "写实雪景用 photo_real + overcast-cool：默认不启用 LoRA（lora_options.none，不沿用 impasto 0.8；需更强人像质感可选 aw-portrait 0.7）；lighting 与 wide_lighting 均须强化厚重灰白阴云铺满天空、无直射阳光、雪地无清晰方向性树影或硬阴影、低反差柔和过渡，避免晴天先验带偏；非 wide 人像保留真实皮肤 opening 与 portrait_suffix（中焦人像浅景深），wide 改用不含人体词的 wide_opening/wide_finish/wide_review_clause；不写二次元、厚涂、线稿、逆光、轮廓光、圆形光斑、晴朗蓝天或晴天阳光。",
+    "写实档复核必须加可判伪项（灰白阴天而非晴朗蓝天、无直射日光、无清晰方向性树影或硬阴影），非 wide 写「整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂」，wide 改用不含人体词的 wide_review_clause；二者均不要问「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain。",
     "冷色冰晶用 frost-highkey：银白/冰蓝/淡紫 + 明亮通透的高调光 + 折射细碎高光/圆形光斑，去暖金色/暖琥珀。",
-    "大场景不用 LoRA 会变成明快玩具感；impasto 0.8 最接近手绘电影背景；gothic-lines 0.8 黑金装饰最繁复；anime 0.8 线稿更干净但厚涂光晕减弱。",
+    "绘画系（semi_real/anime）大场景不用 LoRA 会变成明快玩具感，impasto 0.8 最接近手绘电影背景（但 photo_real 默认不选 LoRA）；gothic-lines 0.8 黑金装饰最繁复；anime 0.8 线稿更干净但厚涂光晕减弱。",
     "闭眼、举杯、斜倚、手部动作等一次写全，后补约束容易改坏构图。",
-    "用户指定全身/特写景别时替换 shot.suffix 的景别词但保留浅景深（wide 除外）；palette 可换主色但保留光源结构。"
+    "用户指定全身/特写景别时替换构图后缀的景别词但保留浅景深（wide 除外）；palette 可换主色但保留光源结构。"
   ],
   "verified": [
     "1536 × 1920 竖幅（比 1024 × 1280 像素数约 2.25 倍）",
