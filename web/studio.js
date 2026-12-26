@@ -155,6 +155,7 @@ let polling = false
 let pollSoon = false
 
 let clearing = false
+let historyStatusTimer
 let historyEpoch = 0
 let historyLoaded = false
 let historyRevision
@@ -1831,21 +1832,32 @@ el('#hide-history').onclick = () => {
   const hidden = !ids.every(id => historyRecords.get(id)?.hidden === true)
   void changeHistory({ ids, hidden }, hidden ? '已隐藏' : '已取消隐藏')
 }
+function setHistoryStatus(message, autoClear = false) {
+  clearTimeout(historyStatusTimer)
+  historyStatusTimer = undefined
+  text(el('#history-status'), message)
+  if (autoClear && message) {
+    historyStatusTimer = setTimeout(() => {
+      historyStatusTimer = undefined
+      text(el('#history-status'), '')
+    }, 3000)
+  }
+}
 async function changeHistory(payload, label) {
   if (!online || clearing) return
   clearing = true
   historyEpoch++
   updateUI()
   updateSelection(true)
-  text(el('#history-status'), '正在更新图库…')
+  setHistoryStatus('正在更新图库…')
   try {
     const result = await api('history/update', payload)
     marked = undefined
     if (payload.hidden === true && payload.ids.includes(sessionHiddenResult)) sessionHiddenResult = undefined
     if (payload.hidden && batchRecords.some(record => payload.ids.includes(record.id))) clearBatch()
-    text(el('#history-status'), `${label}（${result.updated} 张）。`)
+    setHistoryStatus(`${label}（${result.updated} 张）。`, true)
   } catch (error) {
-    text(el('#history-status'), errorText(error))
+    setHistoryStatus(errorText(error), true)
   } finally {
     historyRevision = undefined
     clearing = false
@@ -1872,16 +1884,16 @@ async function clearHistory(ids) {
   historyEpoch++
   updateUI()
   updateSelection(true)
-  text(el('#history-status'), '正在将选中图片移到废纸篓…')
+  setHistoryStatus('正在将选中图片移到废纸篓…')
   try {
     const result = await api('history/clear', { ids }, 65000)
     marked = undefined
     if (ids.includes(wantedResult)) wantedResult = undefined
     if (ids.includes(sessionHiddenResult)) sessionHiddenResult = undefined
     if (batchRecords.some(record => ids.includes(record.id))) clearBatch()
-    text(el('#history-status'), '已将 ' + result.cleared + ' 张图片移到废纸篓。')
+    setHistoryStatus('已将 ' + result.cleared + ' 张图片移到废纸篓。', true)
   } catch (error) {
-    text(el('#history-status'), errorText(error))
+    setHistoryStatus(errorText(error), true)
   } finally {
     historyRevision = undefined
     clearing = false
