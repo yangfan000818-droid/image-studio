@@ -551,6 +551,21 @@ class ProcessCleanupTests(unittest.IsolatedAsyncioTestCase):
                 await server.render(self.render_job(), folder, None)
         self.assertIn('MFLUX exited 1: progress 1/9 [fatal detail', '\n'.join(logs.output))
 
+    async def test_render_times_out_when_mflux_does_not_exit_after_eof(self):
+        proc = mock.Mock()
+        proc.stdin.drain = mock.AsyncMock()
+        proc.stdout.read = mock.AsyncMock(return_value=b'')
+        proc.wait = asyncio.Event().wait
+
+        @asynccontextmanager
+        async def model_process(args, lock):
+            yield proc
+
+        with mock.patch.object(server, 'model_process', model_process), \
+                mock.patch.object(server, 'RENDER_EXIT_TIMEOUT', 0.02), \
+                self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'exit timed out'):
+            await asyncio.wait_for(server.render(self.render_job(), Path('.'), None), 1)
+
     async def test_render_times_out_when_mflux_stalls(self):
         class Stdin:
             def write(self, data):

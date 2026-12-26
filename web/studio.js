@@ -3,8 +3,12 @@ import {
   renderMode, renderBlock, renderPreviewView, previewGenerating, generationPayload, showsHiddenHistory,
   historyGroups, filterHistoryRecords, historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
-  stepZoom, fitBox, sharedJobSummary
-} from './workflow.mjs?v=13'
+  stepZoom, fitBox, sharedJobSummary, formatScale
+} from './workflow.mjs?v=14'
+import { isValidSize, setupSizes } from './sizes.mjs'
+import { openComparison } from './compare.mjs'
+import { setupTemplates } from './templates.mjs'
+import { estimatedSeconds, promptMeter, syncBatch, timingText } from './creation.mjs'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -29,6 +33,10 @@ const loraField = el('#lora')
 const loraScale = el('#lora-scale')
 const loraHint = el('#lora-hint')
 const reviewField = el('#review')
+const reviewPrompt = el('#review-prompt')
+const batchField = el('#batch-field')
+const batchValues = el('#batch-values')
+const updateBudget = promptMeter(api, updateUI)
 const groupField = el('#image-group')
 const hideResultField = el('#hide-result')
 const createButton = el('#create')
@@ -94,23 +102,12 @@ const referenceFrame = el('#reference-frame')
 const cropFrame = el('#crop-frame')
 const edgeFrame = el('#edge-frame')
 const viewButtons = [...el('#view-switch').querySelectorAll('[data-view]')]
-const ratios = [...document.querySelectorAll('[data-ratio]')]
 const modes = [...form.querySelectorAll('[name=mode]')]
 const nodes = [...document.querySelectorAll('[data-node]')].map((item, index) => ({
   key: item.dataset.node, item, link: item.querySelector('a'), icon: item.querySelector('.node-icon'),
   status: item.querySelector('.node-status'), title: item.querySelector('strong').textContent, number: '0' + (index + 1)
 }))
 const nodeIcons = { ready: '✓', done: '✓', skip: '–', error: '!', cancelled: '×', warning: '!' }
-const sizeLabels = { fast: '快速', standard: '标准', high: '高清', '1k': '1K', '2k': '2K' }
-const sizes = {
-  '3:4': [['fast', 576, 768], ['standard', 768, 1024], ['high', 960, 1280], ['2k', 1536, 2048]],
-  '1:1': [['fast', 512, 512], ['standard', 768, 768], ['high', 1024, 1024], ['2k', 2048, 2048]],
-  '4:3': [['fast', 768, 576], ['standard', 1024, 768], ['high', 1280, 960], ['2k', 2048, 1536]],
-  '2:3': [['fast', 512, 768], ['1k', 768, 1152], ['2k', 1344, 2016]],
-  '3:2': [['fast', 768, 512], ['1k', 1152, 768], ['2k', 2016, 1344]],
-  '16:9': [['1k', 1024, 576], ['2k', 2048, 1152]],
-  '9:16': [['1k', 576, 1024], ['2k', 1152, 2048]]
-}
 const loraGroups = [
   ['国风与动漫', ['xianxia', 'ink-style', 'anime', 'impasto', 'lyara']],
   ['人像与影视', ['aw-portrait', 'ob-portrait', 'cg-portrait', 'dark-gothic', 'gothic-lines']],
@@ -185,10 +182,13 @@ let libraryExpanded = false
 let historyFilter = 'all'
 let historyFilterChosen = false
 let historyFilterSignature = ''
-let galleryRendered = false
+let historyPage = 0
+let historyIndex = []
+const pageSize = 48
+let batchRecords = []
 let targetTimer
-const historyButtons = new Map()
-const historyRecords = new Map()
+let historyButtons = new Map()
+let historyRecords = new Map()
 
 function initShortcuts() {
   text(el('#create-shortcut'), isMac ? '⌘↵' : 'Ctrl+↵')
@@ -242,13 +242,15 @@ function syncRange(input) {
 }
 function rangeValue(id, valueId, value) {
   const input = el(id)
-  if (value !== undefined) input.value = String(value)
-  text(el(valueId), Number(input.value).toFixed(2))
+  if (value !== undefined) {
+    input.step = Number(value.toFixed(2)) === value ? '0.01' : 'any'
+    input.value = String(value)
+  } else if (input.step === 'any') {
+    input.step = '0.01'
+    input.value = input.valueAsNumber.toFixed(2)
+  }
+  text(el(valueId), formatScale(input.value))
   syncRange(input)
-}
-function formatScale(value) {
-  const number = Number(value)
-  return Number(number.toFixed(2)) === number ? number.toFixed(2) : String(number)
 }
 function setLoraScale(scale) {
   // Pi can supply values between the slider's normal increments.
@@ -312,31 +314,6 @@ function syncLoras(value) {
   if (canvasResult) showCanvasResult(canvasResult)
   if (galleryModal.open && modalRecord) renderGalleryModal(modalRecord)
 }
-function chooseRatio(ratio, value) {
-  const presets = sizes[ratio]
-  const previous = ratios.find(button => button.getAttribute('aria-pressed') === 'true')?.dataset.ratio
-  const tier = sizeField.selectedOptions[0]?.dataset.tier
-  const sameWideTiers = presets[0][0] === '1k' && sizes[previous]?.[0][0] === '1k'
-  const keepTier = tier !== '2k' || previous === ratio || sameWideTiers
-  const options = presets.map(([key, w, h]) => {
-    const label = sizeLabels[Math.max(w, h) === 1024 ? '1k' : key]
-    const option = new Option(label + ' ' + w + '×' + h, w + 'x' + h)
-    option.dataset.tier = key
-    return option
-  })
-  const choice = options.find(option => option.value === value)
-    ?? (keepTier ? options.find(option => option.dataset.tier === tier) : undefined)
-    ?? options.find(option => option.dataset.tier === 'standard')
-    ?? options.find(option => option.dataset.tier === '1k')
-    ?? options[0]
-  for (const button of ratios) button.setAttribute('aria-pressed', String(button.dataset.ratio === ratio))
-  sizeField.replaceChildren(...options)
-  sizeField.value = choice.value
-  updateSize()
-}
-function updateSize() {
-  text(el('#pixels'), sizeField.value.replace('x', ' × '))
-}
 function setMode(next) {
   const bucket = value => value === 'canny' ? 'canny' : 'ordinary'
   if (mode !== next) {
@@ -365,7 +342,29 @@ function clearSourceInput() {
   setSourcePreview()
   text(el('#source-name'), DEFAULT_SOURCE_HINT)
 }
+function captureTemplate() {
+  if (!promptField.value.trim()) throw new Error('请先填写画面描述。')
+  if (!form.reportValidity()) throw new Error('请检查生成设置。')
+  const [width, height] = sizeField.value.split('x').map(Number)
+  const record = {
+    prompt: promptField.value.trim(), width, height, steps: stepsField.valueAsNumber,
+    mode: { text: 'text-to-image', edit: 'image-to-image', canny: 'controlnet' }[mode]
+  }
+  if (seedField.value !== '') record.seed = seedField.valueAsNumber
+  if (reviewField.checked) record.review_prompt = reviewPrompt.value.trim() || record.prompt
+  if (mode === 'edit') record.image_strength = el('#image-strength').valueAsNumber
+  if (mode === 'canny') record.control_strength = el('#control-strength').valueAsNumber
+  else if (loraField.value) Object.assign(record, { lora: loraField.value, lora_scale: loraScale.valueAsNumber })
+  return record
+}
 function restore(record) {
+  if (fields.disabled || sourceLoading) return
+  if (recordModel(record) !== 'z-image-turbo' || !isValidSize(record.width, record.height)) {
+    notice = '当前模型或尺寸不支持复用。'
+    updateUI()
+    return
+  }
+  if (libraryExpanded) setLibraryExpanded(false)
   clearSourceInput()
   modeChosen = true
   const restoredMode = renderMode(record) || 'text'
@@ -373,21 +372,15 @@ function restore(record) {
   promptField.value = record.prompt || ''
   instructionField.value = ''
   reviewField.checked = Boolean(record.review_prompt)
-  const value = record.width + 'x' + record.height
-  const ratio = Object.keys(sizes).find(key => sizes[key].some(([, w, h]) => w === record.width && h === record.height))
-  if (ratio) chooseRatio(ratio, value)
-  else {
-    chooseRatio('3:4', '768x1024')
-    sizeField.add(new Option('自定义 ' + record.width + '×' + record.height, value, true, true))
-    ratios.forEach(button => button.setAttribute('aria-pressed', 'false'))
-    updateSize()
-  }
+  reviewPrompt.value = record.review_prompt && record.review_prompt !== record.prompt ? record.review_prompt : ''
+  batchField.value = ''
+  setSize(record.width, record.height)
   stepsField.value = record.steps
   seedField.value = Number.isFinite(record.seed) ? record.seed : ''
   rangeValue('#image-strength', '#strength-value', Number.isFinite(record.image_strength) ? record.image_strength : 0.75)
   rangeValue('#control-strength', '#control-value', Number.isFinite(record.control_strength) ? record.control_strength : 0.85)
   const messages = []
-  if (restoredMode !== 'text') messages.push('历史源图已清理，请重新选择参考图。')
+  if (restoredMode !== 'text') messages.push('请重新选择参考图。')
   // A Canny record has no LoRA; keep the inactive ordinary-mode choice.
   if (restoredMode !== 'canny') {
     const item = loras.find(lora => lora.id === record.lora)
@@ -407,7 +400,8 @@ function formatRecordMeta(record) {
   return [renderKind && MODE_LABELS[renderKind], strength, record.steps + ' 步',
     '种子 ' + (Number.isFinite(record.seed) ? record.seed : '—'), record.seconds.toFixed(1) + ' 秒',
     loraDescription(record), record.group && `分组：${record.group}`, record.hidden === true && '已隐藏',
-    isPiJob(record) ? 'Pi 调用' : ''].filter(Boolean).join(' · ')
+    isPiJob(record) ? 'Pi 调用' : '', record.batch_index && '批次第 ' + record.batch_index + ' 张',
+    timingText(record)].filter(Boolean).join(' · ')
 }
 
 function updateVisionReport(report, vision, open) {
@@ -419,7 +413,12 @@ function updateVisionReport(report, vision, open) {
   text(report.querySelector('div'), [vision.evidence, vision.fix && '修正建议：' + vision.fix].filter(Boolean).join('\n'))
 }
 
+function clearBatch() {
+  el('#batch-pair').hidden = true
+  batchRecords = []
+}
 function showCanvasResult(record, openReport = false) {
+  if (batchRecords.length && record?.batch_id !== batchRecords[0].batch_id) clearBatch()
   const same = canvasResult?.id === record?.id
   canvasResult = record
   const report = el('#vision-report')
@@ -699,6 +698,7 @@ function cleanupGalleryModal() {
   modalActionFocus = false
   updateControls()
   if (shouldRestore) opener.focus({ preventScroll: true })
+  requestPoll()
 }
 
 function stepGalleryModal(delta) {
@@ -829,9 +829,10 @@ function updateSelection(updateTiles = false) {
   text(selection, marked ? '退出' : '选择')
   selection.setAttribute('aria-label', marked ? '退出选择图片' : '选择图片')
   el('#history-actions').hidden = !marked
+  el('#compare').disabled = clearing || count !== 2
   el('#select-all').disabled = clearing
   const visibleIds = visibleGalleryIds()
-  text(el('#select-all'), visibleIds.length && visibleIds.every(id => marked?.has(id)) ? '取消全选' : '全选')
+  text(el('#select-all'), visibleIds.length && visibleIds.every(id => marked?.has(id)) ? '取消全选' : '本页全选')
   const disabled = historyActionsDisabled({ online, busy: clearing, count })
   const selected = marked ? [...marked].map(id => historyRecords.get(id)) : []
   el('#clear-history').disabled = el('#group-history').disabled = el('#hide-history').disabled = disabled
@@ -888,119 +889,163 @@ function visibleGalleryIds() {
   return [...gallery.querySelectorAll('button[data-id]')].map(button => button.dataset.id)
 }
 function visibleHistoryRecords() {
-  const records = [...historyRecords.values()]
-  const filter = historyGroups(records).length ? historyFilter : 'all'
-  return filterHistoryRecords(records, filter)
+  return [...historyRecords.values()]
 }
-function renderGallery() {
-  const records = [...historyRecords.values()]
-  const groups = historyGroups(records)
-  const ungrouped = records.filter(record => !record.group).length
+function pageInfo(index) {
+  const groups = historyGroups(index)
+  const ungrouped = index.filter(record => !record.group).length
   const fallback = groups.length && ungrouped ? 'default' : 'all'
   const groupExists = groups.some(({ group }) => 'group:' + group === historyFilter)
-  if (!historyFilterChosen || (historyFilter.startsWith('group:') && !groupExists)) {
-    historyFilter = fallback
-    historyFilterChosen = false
-  }
-  const signature = JSON.stringify([records.length, ungrouped, groups])
+  const useDefault = !historyFilterChosen || (historyFilter.startsWith('group:') && !groupExists)
+  const filter = useDefault ? fallback : historyFilter
+  const visible = filterHistoryRecords(index, groups.length ? filter : 'all')
+  const pages = Math.max(1, Math.ceil(visible.length / pageSize))
+  const page = Math.min(historyPage, pages - 1)
+  return { groups, ungrouped, useDefault, filter, pages, page, items: visible.slice(page * pageSize, (page + 1) * pageSize) }
+}
+function renderGallery(info) {
+  const { groups, ungrouped, useDefault, filter, pages, page } = info
+  historyFilter = filter
+  if (useDefault) historyFilterChosen = false
+  historyPage = page
+  const total = historyIndex.length
+  const signature = JSON.stringify([total, ungrouped, groups])
   if (signature !== historyFilterSignature) {
     historyFilterSignature = signature
     const options = [
-      { value: 'all', label: '全部', count: records.length },
+      { value: 'all', label: '全部', count: total },
       { value: 'default', label: '默认', count: ungrouped },
       ...groups.map(({ group, count }) => ({ value: 'group:' + group, label: group, count }))
     ]
-    libraryFilter.replaceChildren(...options.map(({ value, label, count }) => {
-      const option = document.createElement('option')
-      option.value = value
-      option.textContent = `${label} · ${count} 张`
-      return option
-    }))
+    libraryFilter.replaceChildren(...options.map(({ value, label, count }) => new Option(label + ' · ' + count + ' 张', value)))
+    el('#history-groups').replaceChildren(...groups.map(({ group }) => new Option(group, group)))
   }
-  const filter = groups.length ? historyFilter : 'all'
   libraryFilterRow.hidden = !groups.length
-  libraryFilter.value = filter
-  const visible = visibleHistoryRecords()
-  const fragment = document.createDocumentFragment()
-  for (const record of visible) fragment.append(historyButtons.get(record.id))
-  gallery.replaceChildren(fragment)
-
-  const names = document.createDocumentFragment()
-  for (const { group } of groups) {
-    const option = document.createElement('option')
-    option.value = group
-    names.append(option)
-  }
-  el('#history-groups').replaceChildren(names)
-
+  libraryFilter.value = groups.length ? filter : 'all'
+  el('#gallery-pages').hidden = pages <= 1
+  text(el('#page-count'), `${page + 1} / ${pages}`)
+  el('#page-back').disabled = page === 0
+  el('#page-next').disabled = page === pages - 1
+  gallery.replaceChildren(...historyButtons.values())
   const empty = el('#history-empty')
-  empty.hidden = Boolean(visible.length)
-  text(empty, !records.length ? '还没有生成记录。' : '默认里还没有图片。')
+  empty.hidden = Boolean(historyRecords.size)
+  text(empty, !total ? '还没有生成记录。' : '默认里还没有图片。')
+  text(el('#history-size'), total + ' 张')
 }
 
-async function refreshHistory(expected = revision, expectedHistory = historyEpoch) {
-  const data = await api(showHidden ? 'history?show=1' : 'history')
-  if (expected !== revision || clearing || expectedHistory !== historyEpoch) return false
-  if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
-  const records = data.filter(item => isJobId(item?.id)).map(historyRecord)
-  const present = new Set(records.map(item => item.id))
-  const resultId = wantedResult
-  const previewId = sessionHiddenResult && (resultId === sessionHiddenResult || canvasResult?.id === sessionHiddenResult) && sessionHiddenResult
-  let privatePreview
-  if (previewId && !present.has(previewId)) {
-    try { privatePreview = historyRecord(await api('history/' + previewId)) }
-    catch (error) { if (error.status !== 404) throw error }
-    if (expected !== revision || clearing || expectedHistory !== historyEpoch) return false
+function compareRecords(records) {
+  openComparison(records, restore)
+  updateControls()
+}
+function compareBatch() {
+  const left = batchRecords[el('#batch-a').selectedIndex]
+  const right = batchRecords[el('#batch-b').selectedIndex]
+  if (left && right && left !== right) compareRecords([left, right])
+}
+el('#compare-batch').onclick = compareBatch
+el('#batch-a').onchange = el('#batch-b').onchange = () => {
+  el('#compare-batch').disabled = el('#batch-a').value === el('#batch-b').value
+}
+async function showBatch(job) {
+  const records = await api('history/page', { ids: job.batch_ids, show_hidden: showHidden || job.hidden === true })
+  if (run?.job.id !== job.id || canvasResult?.id !== job.batch_ids.at(-1) || records.length < 2) return
+  batchRecords = records.map(historyRecord)
+  for (const select of [el('#batch-a'), el('#batch-b')]) {
+    select.replaceChildren(...records.map(item => new Option(
+      '#' + item.batch_index + ' · ' + item[item.batch.field], item.id)))
   }
-  if (marked && [...marked].some(id => !present.has(id))) {
+  el('#batch-b').selectedIndex = records.length - 1
+  el('#compare-batch').disabled = false
+  el('#batch-pair').hidden = false
+  if (job.state === 'done' && !document.querySelector('dialog[open]')) compareBatch()
+}
+async function loadResult(expected, epoch) {
+  const id = wantedResult
+  let record
+  try { record = historyRecord(await api('history/' + id)) }
+  catch (error) { if (error.status !== 404) throw error }
+  if (expected !== revision || epoch !== historyEpoch || id !== wantedResult) return
+  wantedResult = undefined
+  if (record && (!record.hidden || showHidden || sessionHiddenResult === id)) {
+    showCanvasResult(record, true)
+    if (run?.local && run.job.batch_ids?.length > 1) {
+      void showBatch(run.job).catch(() => { notice = '批量对照载入失败，可在图库选择两张图对比。' })
+    }
+  } else paintPreview()
+}
+
+async function refreshHistory(expected, expectedHistory, reuseIndex) {
+  const current = () => expected === revision && !clearing && expectedHistory === historyEpoch
+  const indexed = capabilities.gallery_index
+  const path = indexed ? 'gallery' : 'history'
+  const data = reuseIndex ? historyIndex : await api(path + (showHidden ? '?show=1' : ''))
+  if (!current()) return false
+  if (!Array.isArray(data)) throw new Error('Studio 未返回有效的图库。')
+  const index = data.filter(item => isJobId(item?.id))
+  const info = pageInfo(index)
+  const missing = info.items.filter(item => !indexed || !historyRecords.has(item.id) || historyRecords.get(item.id).version !== item.version)
+  const fresh = indexed && missing.length ?
+    await api('history/page', { ids: missing.map(item => item.id), show_hidden: showHidden }) : missing
+  if (!current()) return false
+  let privateRecord
+  if (sessionHiddenResult && canvasResult?.id === sessionHiddenResult && !index.some(item => item.id === sessionHiddenResult)) {
+    try {
+      privateRecord = historyRecord(await api('history/' + sessionHiddenResult))
+    } catch (error) {
+      if (error.status !== 404) throw error
+    }
+    if (!current()) return false
+  }
+  const updates = new Map(fresh.map(item => [item.id, historyRecord(item)]))
+  const records = new Map()
+  const buttons = new Map()
+  for (const item of info.items) {
+    const record = updates.get(item.id) || historyRecords.get(item.id)
+    if (!record || (record.version !== item.version && !updates.has(item.id))) continue
+    record.version = item.version
+    records.set(item.id, record)
+    const previous = historyButtons.get(item.id)
+    buttons.set(item.id, previous && !updates.has(item.id) ? previous : historyButton(record, historyLoaded && !previous))
+  }
+  if (marked && [...marked].some(id => !records.has(id))) {
     clearDialog.close()
     groupDialog.close()
-    marked = new Set([...marked].filter(id => present.has(id)))
+    marked = new Set([...marked].filter(id => records.has(id)))
   }
-  if (!present.size) marked = undefined
+  if (!records.size) marked = undefined
   const focusedId = gallery.contains(document.activeElement) && document.activeElement.dataset.id
-  const previousIds = [...historyRecords.keys()]
-  let layoutChanged = records.length !== previousIds.length
-  for (const [id] of historyButtons) {
-    if (!present.has(id)) historyButtons.delete(id)
-  }
-  const oldRecords = new Map(historyRecords)
-  historyRecords.clear()
-  records.forEach((record, index) => {
-    historyRecords.set(record.id, record)
-    const previous = oldRecords.get(record.id)
-    if (!previous || previous.group !== record.group || previous.hidden !== record.hidden) {
-      historyButtons.set(record.id, historyButton(record, historyLoaded && !previous))
-      layoutChanged = true
-    }
-    if (previousIds[index] !== record.id) layoutChanged = true
-  })
-  if (layoutChanged || !galleryRendered) {
-    galleryRendered = true
-    renderGallery()
-  }
-  const result = resultId && (historyRecords.get(resultId) || (privatePreview?.id === resultId ? privatePreview : undefined))
-  if (result) {
-    showCanvasResult(result, true)
-  } else if (canvasResult) {
-    const updatedCanvas = historyRecords.get(canvasResult.id) || (privatePreview?.id === canvasResult.id ? privatePreview : undefined)
-    showCanvasResult(updatedCanvas, false)
-  } else {
-    paintPreview()
+  if (batchRecords.some(record => !record.hidden && !index.some(item => item.id === record.id))) clearBatch()
+  historyIndex = index
+  historyRecords = records
+  historyButtons = buttons
+  renderGallery(info)
+  if (canvasResult) {
+    const summary = index.find(item => item.id === canvasResult.id)
+    if (summary) showCanvasResult(records.get(summary.id) || { ...canvasResult, ...summary })
+    else showCanvasResult(privateRecord)
   }
   if (galleryModal.open && modalRecord) {
-    const updatedModal = historyRecords.get(modalRecord.id) || (canvasResult?.id === modalRecord.id ? canvasResult : undefined)
-    if (updatedModal) renderGalleryModal(updatedModal)
+    const updated = records.get(modalRecord.id) || (canvasResult?.id === modalRecord.id ? canvasResult : undefined)
+    if (updated) renderGalleryModal(updated)
     else closeGalleryModal()
   }
-  // Terminal render IDs are only published after the history folder is ready.
-  // If another client has already removed it, don't keep forcing refreshes.
-  wantedResult = undefined
   historyLoaded = true
-  text(el('#history-size'), records.length + ' 张')
   updateSelection(true)
   if (focusedId && document.activeElement === document.body) historyButtons.get(focusedId)?.focus({ preventScroll: true })
   return true
+}
+
+function changePage(page) {
+  marked = undefined
+  historyPage = page
+  historyButtons.clear()
+  historyRecords.clear()
+  gallery.scrollTop = 0
+  gallery.replaceChildren()
+  historyEpoch++
+  historyLoaded = false
+  updateSelection(true)
+  requestPoll()
 }
 
 function blockReason() {
@@ -1008,6 +1053,7 @@ function blockReason() {
   if (isActive(run?.job)) return '当前任务结束后可继续编辑。'
   if (clearing) return '正在更新图库。'
   if (sourceLoading) return '正在读取参考图。'
+  if (promptField.validity.customError) return promptField.validationMessage
   const reason = renderBlock(mode, sourceData, capabilities)
   if (reason) return reason
   if (mode !== 'canny' && loraField.value && !currentLora()?.available) return '所选 LoRA 权重缺失。'
@@ -1016,6 +1062,11 @@ function blockReason() {
 }
 function updateControls() {
   updateLoraUI()
+  updateBudget(capabilities.prompt_tokens ? promptField.value : '', mode, loraField.value)
+  batchField.parentElement.hidden = !capabilities.batch
+  if (!capabilities.batch) batchField.value = ''
+  const batch = syncBatch(mode, Boolean(currentLora()))
+  reviewPrompt.hidden = !reviewField.checked
   const active = isActive(run?.job)
   const blocked = active || clearing
   if (fields.disabled !== blocked) fields.disabled = blocked
@@ -1023,6 +1074,8 @@ function updateControls() {
   createButton.disabled = Boolean(blockReason())
   el('#reuse').disabled = blocked || sourceLoading || !canvasResult
   useAsSourceButton.disabled = blocked || sourceLoading || !canvasResult
+  const comparison = el('.cmp-dialog[open] .cmp-reuse')
+  if (comparison) comparison.disabled = blocked || sourceLoading
   modalReuseButton.disabled = blocked || sourceLoading || !modalRecord
   modalUseAsSourceButton.disabled = blocked || sourceLoading || !modalRecord
   el('#clear-source').hidden = !sourceData && !sourceLoading
@@ -1033,7 +1086,7 @@ function updateControls() {
   reverseButton.disabled = !online || blocked || sourceLoading || !sourceData || !capabilities.vision
   text(el('#reverse-hint'), capabilities.vision ? '反推成功后替换下方草稿，可编辑；不会自动生图。' : '本地 Qwen3-VL 不可用，可直接手写提示词。')
   reviewField.disabled = !capabilities.vision && !reviewField.checked
-  text(el('#review-hint'), capabilities.vision ? '按描述检查，不补画' : 'Qwen3-VL 不可用，可直接生图')
+  text(el('#review-hint'), capabilities.vision ? '可单独填写复核要求' : 'Qwen3-VL 不可用，可直接生图')
   const modeHelp = {
     text: sourceData ? '只使用提示词；参考图可用于反推，不会送去生图。' : '只使用提示词，不需要参考图。',
     edit: '以原图像素为起点，适合保留原貌或细节。',
@@ -1042,7 +1095,7 @@ function updateControls() {
   text(el('#mode-hint'), (online && ((mode === 'canny' && !capabilities.controlnet_canny) ||
     (mode === 'edit' && !capabilities.image_to_image))) ? renderBlock(mode, sourceData, capabilities) : modeHelp[mode])
   const label = { text: '生成图片', edit: '生成改绘', canny: '用 Canny 生成' }
-  text(createLabel, label[mode])
+  text(createLabel, batch ? '顺序生成 ' + batch.values.length + ' 张' : label[mode])
   updateSelection()
 }
 function updateWorkflow() {
@@ -1082,10 +1135,24 @@ function updateWorkflow() {
   const details = []
   if (step) details.push(`${step.step} / ${step.total} 步`)
   if (job?.attempt === 2) details.push('补画 1 / 1')
-  if (active && Number.isFinite(job.created)) details.push('已用 ' + formatElapsed(Date.now() / 1000 - job.created))
+  if (job?.batch) details.push(`第 ${job.batch_index} / ${job.batch.values.length} 张`)
+  if (active && Number.isFinite(job.created)) {
+    const elapsed = Date.now() / 1000 - job.created
+    details.push('已用 ' + formatElapsed(elapsed))
+    if (job.state === 'generating') {
+      const eta = estimatedSeconds(job, historyRecords.values())
+      const remaining = eta * (job.batch?.values.length || 1) - elapsed
+      if (remaining > 0 && job.batch?.field !== 'steps') details.push('约余 ' + formatElapsed(remaining))
+    }
+  }
+  if (!active && Number.isFinite(job?.elapsed_seconds)) details.push('共用 ' + formatElapsed(job.elapsed_seconds))
   meta.hidden = !details.length
   text(meta, details.join(' · '))
   let message = notice
+  if (!message && isTerminal(job) && job?.batch_ids?.length) {
+    const count = '已保存 ' + job.batch_ids.length + ' 张' + (job.hidden ? '（已隐藏）' : '')
+    message = [job.state === 'cancelled' ? '已取消剩余任务' : job.message, count].filter(Boolean).join(' · ')
+  }
   if (active && !message) message = run.cancelMessage || (cancelling === run ? '已请求取消，等待本机服务确认。' : STATE_LABELS[job.state] || '任务进行中')
   if (!message && job?.state === 'done') {
     message = run.kind === 'reverse' ? '反推完成。检查或修改提示词，再点击生成。' :
@@ -1140,6 +1207,7 @@ function applyJob(target, job) {
     if (cancelling === target) cancelling = undefined
     const imageId = resultImageId(job)
     if (isJobId(imageId)) {
+      if (job.state === 'done' && job.id !== canvasResult?.batch_id) clearBatch()
       wantedResult = imageId
       sessionHiddenResult = target.local && job.hidden === true ? imageId : undefined
     }
@@ -1235,9 +1303,17 @@ async function poll() {
     if (expected !== revision) return
     updateUI()
     const expectedHistory = historyEpoch
-    if (!clearing && (!historyLoaded || historyRevision !== status.history_revision || wantedResult)) {
+    if (!clearing && wantedResult) {
+      try { await loadResult(expected, expectedHistory) }
+      catch { if (expected === revision) text(feedback, '成图已保存，正在重试载入预览。') }
+    }
+    // Keep the current page stable while selecting or viewing its last item.
+    const browsing = marked?.size || galleryModal.open
+    const changed = !capabilities.history_revision || historyRevision !== status.history_revision
+    if (!clearing && (!historyLoaded || (!browsing && changed))) {
       try {
-        if (await refreshHistory(expected, expectedHistory)) historyRevision = status.history_revision
+        const reuseIndex = capabilities.gallery_index && historyRevision !== undefined && historyRevision === status.history_revision
+        if (await refreshHistory(expected, expectedHistory, reuseIndex)) historyRevision = status.history_revision
       } catch {
         if (expected === revision && expectedHistory === historyEpoch && !historyLoaded) text(el('#history-empty'), '未能载入图库，将自动重试。')
       }
@@ -1263,7 +1339,6 @@ async function submit(kind, payload, button) {
     if (galleryModal.open) closeGalleryModal({ preserveFocus: true })
     if (libraryExpanded) setLibraryExpanded(false)
     view = renderPreviewView(mode, Boolean(sourceData), capabilities)
-    resetCanvasResult()
   }
   notice = ''
   revision++
@@ -1400,8 +1475,11 @@ form.onsubmit = event => {
     const payload = generationPayload({ mode, source: sourceData, capabilities, width, height,
       prompt: promptField.value, steps: stepsField.valueAsNumber, seed: seedField.value === '' ? null : seedField.valueAsNumber,
       imageStrength: el('#image-strength').valueAsNumber, controlStrength: el('#control-strength').valueAsNumber,
-      review: reviewField.checked, lora: currentLora(), loraScale: loraScale.valueAsNumber,
+      review: reviewField.checked, reviewPrompt: reviewPrompt.value, lora: currentLora(), loraScale: loraScale.valueAsNumber,
       group: groupField.value, hidden: hideResultField.checked })
+    const batch = syncBatch(mode, Boolean(currentLora()))
+    if (batchField.value && !batch) return batchValues.reportValidity()
+    if (batch) payload.batch = batch
     void submit('render', payload, createButton)
   } catch (error) { editDraft(errorText(error)) }
 }
@@ -1568,17 +1646,16 @@ instructionField.onkeydown = event => {
 }
 form.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.isComposing || event.keyCode === 229) return
-  if (event.target === instructionField) return
+  if (event.target === instructionField || document.querySelector('dialog[open]')) return
   event.preventDefault()
   if (!createButton.hidden && !createButton.disabled) form.requestSubmit()
 })
-reviewField.onchange = () => editDraft()
+reviewField.onchange = batchField.onchange = () => editDraft()
+reviewPrompt.oninput = batchValues.oninput = () => editDraft()
 stepsField.oninput = seedField.oninput = () => editDraft()
 el('#clear').onclick = () => { promptField.value = ''; reversed = false; editDraft(); promptField.focus({ preventScroll: true }) }
 el('#random').onclick = () => { seedField.value = crypto.getRandomValues(new Uint32Array(1))[0]; editDraft() }
 el('#reuse').onclick = () => { if (canvasResult && !el('#reuse').disabled) restore(canvasResult) }
-for (const button of ratios) button.onclick = () => { chooseRatio(button.dataset.ratio); editDraft() }
-sizeField.onchange = () => { updateSize(); editDraft() }
 
 function revealPreview(event, next, { keepFocus = false } = {}) {
   event?.preventDefault()
@@ -1650,13 +1727,13 @@ for (const zone of [referencePanel, resultPanel]) {
     if (!hasFiles(event.dataTransfer) || fields.disabled || sourceLoading) return
     event.preventDefault()
     const file = event.dataTransfer.files?.[0]
-    if (file) void loadSourceFile(file, file.name, { switchFromText: true })
+    if (file) void loadSourceFile(file, file.name)
   })
 }
 
 // Paste reference image via Cmd/Ctrl+V without hijacking text paste
 document.addEventListener('paste', event => {
-  if (fields.disabled || sourceLoading || lightbox.open || clearDialog.open || groupDialog.open || galleryModal.open) return
+  if (fields.disabled || sourceLoading || document.querySelector('dialog[open]')) return
   const clipboard = event.clipboardData
   if (!clipboard) return
   const target = event.target
@@ -1667,7 +1744,7 @@ document.addEventListener('paste', event => {
   if (!imageFile) return
   event.preventDefault()
   const ext = imageFile.type === 'image/jpeg' ? 'jpg' : imageFile.type === 'image/webp' ? 'webp' : 'png'
-  void loadSourceFile(imageFile, imageFile.name || `粘贴参考图.${ext}`, { switchFromText: true })
+  void loadSourceFile(imageFile, imageFile.name || `粘贴参考图.${ext}`)
 })
 
 // Global keyboard navigation: gallery modal navigation/zoom and Escape
@@ -1680,7 +1757,7 @@ function isTextField(target) {
   return target.isContentEditable
 }
 document.addEventListener('keydown', event => {
-  if (lightbox.open || clearDialog.open || groupDialog.open) return
+  if (document.querySelector('dialog[open]:not(#gallery-modal)')) return
   if (galleryModal.open) {
     if (event.metaKey || event.ctrlKey || event.altKey) return
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
@@ -1710,14 +1787,18 @@ document.addEventListener('keydown', event => {
 
 el('#select-history').onclick = () => {
   marked = marked ? undefined : new Set()
+  if (!marked) requestPoll()
   updateSelection(true)
 }
 libraryFilter.onchange = () => {
   historyFilter = libraryFilter.value
   historyFilterChosen = true
-  gallery.scrollTop = 0
-  renderGallery()
-  updateSelection(true)
+  changePage(0)
+}
+el('#page-back').onclick = () => changePage(Math.max(0, historyPage - 1))
+el('#page-next').onclick = () => changePage(historyPage + 1)
+el('#compare').onclick = () => {
+  if (marked?.size === 2) compareRecords([...marked].map(id => historyRecords.get(id)))
 }
 el('#select-all').onclick = () => {
   if (!marked) return
@@ -1761,6 +1842,7 @@ async function changeHistory(payload, label) {
     const result = await api('history/update', payload)
     marked = undefined
     if (payload.hidden === true && payload.ids.includes(sessionHiddenResult)) sessionHiddenResult = undefined
+    if (payload.hidden && batchRecords.some(record => payload.ids.includes(record.id))) clearBatch()
     text(el('#history-status'), `${label}（${result.updated} 张）。`)
   } catch (error) {
     text(el('#history-status'), errorText(error))
@@ -1796,6 +1878,7 @@ async function clearHistory(ids) {
     marked = undefined
     if (ids.includes(wantedResult)) wantedResult = undefined
     if (ids.includes(sessionHiddenResult)) sessionHiddenResult = undefined
+    if (batchRecords.some(record => ids.includes(record.id))) clearBatch()
     text(el('#history-status'), '已将 ' + result.cleared + ' 张图片移到废纸篓。')
   } catch (error) {
     text(el('#history-status'), errorText(error))
@@ -1819,7 +1902,8 @@ lightbox.onclick = event => { if (event.target === lightbox) lightbox.close() }
 el('#hero').onload = event => event.target.classList.add('reveal')
 
 initShortcuts()
-chooseRatio('16:9')
+const setSize = setupSizes(() => editDraft())
+setupTemplates(api, captureTemplate, restore)
 rangeValue('#image-strength', '#strength-value')
 rangeValue('#control-strength', '#control-value')
 syncRange(loraScale)

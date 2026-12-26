@@ -703,7 +703,7 @@ main.shell.workbench {
 #reverse-hint { font-size: 11px; line-height: 1.3; }
 
 /* 03 Render settings */
-.ratios { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; min-width: 0; }
+.ratios { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; min-width: 0; }
 .ratios button {
   display: flex;
   flex-direction: column;
@@ -730,6 +730,8 @@ main.shell.workbench {
 .ratios [data-ratio="16:9"] b { width: 19px; height: 11px; }
 .ratios [data-ratio="3:2"] b { width: 17px; height: 11px; }
 .ratios [data-ratio="4:3"] b { width: 15px; height: 11px; }
+.ratios [data-ratio="5:4"] b { width: 15px; height: 12px; }
+.ratios [data-ratio="4:5"] b { width: 12px; height: 15px; }
 .ratios [data-ratio="1:1"] b { width: 13px; height: 13px; }
 .ratios [data-ratio="3:4"] b { width: 11px; height: 14px; }
 .ratios [data-ratio="2:3"] b { width: 9.5px; height: 14px; }
@@ -740,6 +742,19 @@ main.shell.workbench {
   color: var(--accent);
 }
 .ratios button[aria-pressed="true"] b { opacity: 1; }
+#custom-size {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+#custom-size label { display: flex; align-items: center; gap: 4px; min-width: 0; }
+#custom-size input { min-width: 0; padding-inline: 5px; }
+#custom-size button { padding-inline: 7px; font-size: 12px; }
+#size-lock[aria-pressed="true"] { color: var(--accent); border-color: currentColor; }
+#size-note { grid-column: 1 / -1; }
 
 .render-params {
   display: grid;
@@ -797,6 +812,31 @@ main.shell.workbench {
 .history-options > label:first-child { flex: 1; min-width: 120px; color: var(--muted); font-size: 11.5px; }
 .history-options input[type="text"] { width: 100%; margin-top: 3px; }
 .history-options .review-option { min-height: 34px; }
+
+#budget, .batch-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 5px 10px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#budget-bar { width: 100%; height: 5px; accent-color: var(--accent); }
+#budget.over-limit :is(output, .hint) { color: var(--error); }
+#budget-detail, #batch-values, #batch-hint { grid-column: 1 / -1; overflow-wrap: anywhere; }
+.batch-options { grid-template-columns: auto minmax(0, 1fr); color: var(--text-2); }
+#batch-field { height: 32px; padding-block: 0; }
+#review-prompt { min-height: 64px; height: 72px; font-size: 12px; }
+#gallery-pages, #batch-pair {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+#batch-pair { flex-wrap: wrap; max-width: 100%; }
+#batch-pair select { width: auto; max-width: 120px; font-size: 12px; height: 30px; padding-block: 0; }
+#gallery-pages button { padding: 4px 8px; font-size: 12px; }
 
 /* 04 Compact visual review row */
 .review-row {
@@ -1752,7 +1792,6 @@ progress:not([value])::-webkit-progress-bar { background: linear-gradient(90deg,
 @media (max-width: 420px) {
   .render-params { grid-template-columns: minmax(0, 1fr) 66px; }
   .render-params .field:last-child { grid-column: 1 / -1; }
-  .ratios { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .nodes li > a { padding: 4px 1px; }
   .node-status { display: none; }
 }
@@ -1760,6 +1799,22 @@ progress:not([value])::-webkit-progress-bar { background: linear-gradient(90deg,
 /* Dialogs */
 dialog { max-width: 94vw; max-height: 94vh; padding: 0; border: 0; background: transparent; color: var(--text); }
 dialog::backdrop { background: rgba(3, 7, 11, .86); }
+#template-dialog {
+  width: min(480px, 94vw);
+  padding: 18px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+#template-save, #template-list > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 10px;
+}
+#template-save input, .template-choice { flex: 1; min-width: 0; }
+.template-choice { flex-direction: column; align-items: start; text-align: left; overflow-wrap: anywhere; padding: 10px 12px; }
+#template-feedback { color: var(--accent); margin-top: 6px; }
 dialog[open]::backdrop { animation: fade-in .2s ease; }
 
 #lightbox {

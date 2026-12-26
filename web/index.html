@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Z-Image Studio</title>
-  <link rel="stylesheet" href="/studio.css?v=27">
-  <script type="module" src="/studio.js?v=55"></script>
+  <link rel="stylesheet" href="/studio.css?v=28">
+  <link rel="stylesheet" href="/compare.css">
+  <script type="module" src="/studio.js?v=56"></script>
 </head>
 <body>
 <header class="topbar" id="top">
@@ -72,7 +73,8 @@
                 <span class="section-index" aria-hidden="true">02</span>
                 <h2 id="prompt-title">提示词</h2>
                 <span class="chip reverse-badge" id="reverse-badge" hidden>Qwen3-VL</span>
-                <button type="button" class="flat end" id="clear">清空</button>
+                <button type="button" class="flat end" id="templates">模板</button>
+                <button type="button" class="flat" id="clear">清空</button>
               </div>
               <div class="reverse-box" id="reverse-box" hidden>
                 <label for="instruction" class="sr-only">想改哪些地方（选填）</label>
@@ -84,6 +86,11 @@
               </div>
               <label for="prompt" class="sr-only">画面描述</label>
               <textarea id="prompt" maxlength="3000" required placeholder="描述主体、环境、材质、光线和画面风格…"></textarea>
+              <div id="budget" hidden>
+                <progress id="budget-bar" aria-label="已用 Token" max="512"></progress>
+                <output id="budget-count" for="prompt"></output>
+                <p id="budget-detail" class="hint" hidden></p>
+              </div>
             </section>
 
             <section class="form-section" id="render-panel" aria-labelledby="render-title" tabindex="-1">
@@ -96,10 +103,20 @@
                 <button type="button" data-ratio="16:9"><b></b>16:9</button>
                 <button type="button" data-ratio="3:2"><b></b>3:2</button>
                 <button type="button" data-ratio="4:3"><b></b>4:3</button>
+                <button type="button" data-ratio="5:4"><b></b>5:4</button>
                 <button type="button" data-ratio="1:1"><b></b>1:1</button>
+                <button type="button" data-ratio="4:5"><b></b>4:5</button>
                 <button type="button" data-ratio="3:4"><b></b>3:4</button>
                 <button type="button" data-ratio="2:3"><b></b>2:3</button>
                 <button type="button" data-ratio="9:16"><b></b>9:16</button>
+                <button type="button" data-ratio="custom" aria-controls="custom-size">自定义</button>
+              </div>
+              <div id="custom-size" hidden>
+                <label>宽<input type="number" id="size-width" min="512" max="2048" step="16"></label>
+                <button type="button" id="size-swap" aria-label="交换宽高">⇄</button>
+                <label>高<input type="number" id="size-height" min="512" max="2048" step="16"></label>
+                <button type="button" id="size-lock" aria-pressed="false">锁定比例</button>
+                <p class="hint" id="size-note" role="status"></p>
               </div>
               <div class="render-params">
                 <div class="field">
@@ -131,6 +148,19 @@
                 <p class="hint" id="lora-hint" hidden></p>
               </div>
               <p class="hint" id="canny-lora-note" hidden>Canny 不使用 LoRA；切回文生图或普通图生图会恢复已选风格。 <a href="#result-panel" id="inspect-size" hidden>查看轮廓</a></p>
+              <div class="batch-options">
+                <label for="batch-field">批量对照</label>
+                <select id="batch-field">
+                  <option value="">单张生成</option>
+                  <option value="seed">随机种子</option>
+                  <option value="steps">采样步数</option>
+                  <option value="lora_scale">LoRA 强度</option>
+                  <option value="image_strength">原图保留度</option>
+                  <option value="control_strength">轮廓强度</option>
+                </select>
+                <input type="text" id="batch-values" aria-label="对照参数值" maxlength="160" hidden>
+                <p class="hint" id="batch-hint" hidden></p>
+              </div>
               <div class="history-options">
                 <label>图库分组<input id="image-group" type="text" list="history-groups" maxlength="64" placeholder="选填；同名归组" autocomplete="off"></label>
                 <datalist id="history-groups"></datalist>
@@ -143,8 +173,9 @@
                 <span class="section-index" aria-hidden="true">04</span>
                 <h2 id="review-title" class="sr-only">成图复核</h2>
                 <label class="review-option"><input id="review" type="checkbox" aria-describedby="review-hint">生成后视觉复核</label>
-                <span class="hint review-inline-hint" id="review-hint">按描述检查，不补画</span>
+                <span class="hint review-inline-hint" id="review-hint">可单独填写复核要求</span>
               </div>
+              <textarea id="review-prompt" aria-label="独立复核要求" maxlength="3000" placeholder="验收要求（选填，留空按画面描述复核）" hidden></textarea>
             </section>
           </fieldset>
         </form>
@@ -266,6 +297,11 @@
           <div class="hint" id="info"></div>
         </div>
         <div class="metadata-actions">
+          <span id="batch-pair" hidden>
+            <select aria-label="对比图 A" id="batch-a"></select>
+            <select aria-label="对比图 B" id="batch-b"></select>
+            <button type="button" id="compare-batch">对比本批</button>
+          </span>
           <button type="button" id="use-as-source">设为参考图</button>
           <button type="button" id="reuse" hidden>复用参数</button>
         </div>
@@ -288,6 +324,7 @@
       </div>
       <div class="history-actions" id="history-actions" hidden>
         <button type="button" id="select-all">全选</button>
+        <button type="button" id="compare" disabled>对比</button>
         <button type="button" id="group-history" disabled>归组</button>
         <button type="button" id="hide-history" disabled>隐藏</button>
         <button type="button" class="danger" id="clear-history" disabled>删除 (0)</button>
@@ -295,6 +332,11 @@
       <p class="hint" id="history-status" role="status"></p>
       <p class="hint" id="history-empty">正在载入图库…</p>
       <div id="gallery" role="group" aria-label="历史图片"></div>
+      <nav id="gallery-pages" aria-label="图库翻页" hidden>
+        <button type="button" id="page-back">上一页</button>
+        <span class="hint" id="page-count"></span>
+        <button type="button" id="page-next">下一页</button>
+      </nav>
     </section>
   </div>
 </main>
@@ -334,6 +376,79 @@
       <details id="modal-vision-report" hidden><summary></summary><div></div></details>
     </footer>
   </div>
+</dialog>
+<template id="comparison">
+  <dialog class="cmp-dialog" aria-labelledby="cmp-title">
+    <div class="cmp-shell">
+      <header class="cmp-head">
+        <h2 id="cmp-title">图片对比</h2>
+        <p class="cmp-subtitle">放大后拖动平移 · 滚轮或 +/− 缩放 · A/B 切换</p>
+        <button type="button" class="cmp-close" aria-label="关闭对比">×</button>
+      </header>
+      <div class="cmp-controls">
+        <div class="cmp-segmented" role="group" aria-label="对比布局">
+          <button type="button" data-layout="split">滑动分割</button>
+          <button type="button" data-layout="side">左右并排</button>
+        </div>
+        <div class="cmp-segmented cmp-look" role="group" aria-label="快速切换">
+          <button type="button" data-look="a">看 A</button>
+          <button type="button" data-look="b">看 B</button>
+          <button type="button" data-flip title="交换两侧 (X)">对调</button>
+        </div>
+        <div class="cmp-segmented cmp-zoom" role="group" aria-label="联动缩放">
+          <button type="button" data-zoom="-1" aria-label="缩小">−</button>
+          <span class="cmp-zoom-value">100%</span>
+          <button type="button" data-zoom="1" aria-label="放大">+</button>
+          <button type="button" data-zoom="0" title="重置缩放和位置 (0)">重置</button>
+        </div>
+      </div>
+      <div class="cmp-body">
+        <div class="cmp-stage" tabindex="0" role="group" aria-label="图片对比">
+          <div class="cmp-pane" data-side="a"><img class="cmp-img" alt="图片 A" draggable="false"><span class="cmp-badge">A</span></div>
+          <div class="cmp-pane" data-side="b"><img class="cmp-img" alt="图片 B" draggable="false"><span class="cmp-badge">B</span></div>
+          <div class="cmp-divider" tabindex="0" role="slider" aria-label="分割位置" aria-valuemin="0" aria-valuemax="100">
+            <span class="cmp-divider-line"></span><span class="cmp-divider-grip">↔</span>
+          </div>
+        </div>
+        <section class="cmp-section">
+          <div class="cmp-section-head">
+            <h3>提示词差异</h3>
+            <div class="cmp-legend"><span class="cmp-legend-add">+ 新增</span><span class="cmp-legend-del">− 删除</span></div>
+          </div>
+          <div class="cmp-prompt-cols">
+            <div><div class="cmp-prompt-label">A 提示词</div><div class="cmp-prompt-text"></div></div>
+            <div><div class="cmp-prompt-label">B 提示词</div><div class="cmp-prompt-text"></div></div>
+          </div>
+        </section>
+        <section class="cmp-section cmp-meta">
+          <h3>参数与复核</h3>
+          <table>
+            <thead><tr><th>项目</th><th>A</th><th>B</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </section>
+        <footer class="cmp-foot">
+          <fieldset class="cmp-reuse" aria-label="复用参数">
+            <button type="button">使用 A 继续调整</button>
+            <button type="button">使用 B 继续调整</button>
+          </fieldset>
+        </footer>
+      </div>
+    </div>
+  </dialog>
+</template>
+<dialog id="template-dialog" aria-labelledby="template-title">
+  <div class="section-heading">
+    <h2 id="template-title">出图模板</h2>
+    <button type="button" class="flat end" id="template-close">关闭</button>
+  </div>
+  <form id="template-save">
+    <input type="text" id="template-name" aria-label="新模板名称" placeholder="给当前参数起个名字" required maxlength="64">
+    <button type="submit">保存当前参数</button>
+  </form>
+  <p class="hint">自建模板保存在此浏览器，包含提示词和生成参数。参考图需重新选择。</p>
+  <p class="hint" id="template-feedback" role="status"></p>
+  <div id="template-list"></div>
 </dialog>
 <dialog id="assign-group" aria-labelledby="assign-group-title">
   <form id="group-form" method="dialog">

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { estimatedSeconds, parseBatch, timingText } from '../web/creation.mjs'
 import {
   MODAL_ZOOM_STEPS, stepZoom, fitBox, sharedJobSummary,
   DEFAULT_STEPS, generationPayload, historyGroups, filterHistoryRecords, showsHiddenHistory, historyActionsDisabled, isPiJob, jobPhase, outlineTarget, previewGenerating, renderMode, renderPreviewView, resultImageId, reverseAnswer,
@@ -28,6 +29,33 @@ test('text, ordinary edit and Canny submit exclusive fields, preserve zero seed 
     prompt: text.prompt, width: 512, height: 512, steps: 20, seed: 0, review_prompt: text.prompt,
     image_data: source, control: 'canny', control_strength: 0
   })
+})
+
+test('custom review criteria survive edits and an empty criterion follows the new prompt', () => {
+  assert.equal(generationPayload({ ...settings, reviewPrompt: '  只有一条船  ' }).review_prompt, '只有一条船')
+  assert.equal(generationPayload({ ...settings, reviewPrompt: ' ' }).review_prompt, settings.prompt.trim())
+  assert.equal(generationPayload({ ...settings, review: false, reviewPrompt: '检查' }).review_prompt, undefined)
+})
+
+test('batch accepts zero seeds, decimal strengths and Chinese separators and guards duplicate values', () => {
+  assert.deepEqual(parseBatch('seed', '0， 4294967295').values, [0, 4294967295])
+  assert.deepEqual(parseBatch('lora_scale', '0.55, 1.5').values, [0.55, 1.5])
+  for (const raw of ['1', '1,1', '1,', '0,1', '1.5,2', '1,21', '1,2,3,4,5,6,7,8,9']) {
+    assert.throws(() => parseBatch('steps', raw))
+  }
+  assert.throws(() => parseBatch('lora_scale', '0,1'))
+  assert.throws(() => parseBatch('image_strength', '0.5,0.55', 9), /重绘起点/)
+  assert.deepEqual(parseBatch('image_strength', '0.5,0.55', 20).values, [0.5, 0.55])
+  assert.equal(resultImageId({ state: 'cancelled', batch_ids: [first, second] }), second)
+  assert.equal(resultImageId({ state: 'error', batch_ids: [] }), undefined)
+})
+
+test('time estimates use comparable local samples while older records retain their render time', () => {
+  const sample = { mode: 'text-to-image', width: 512, height: 512, steps: 9, seconds: 30 }
+  assert.equal(estimatedSeconds(sample, [{ ...sample, steps: 10 }]), undefined)
+  assert.equal(estimatedSeconds(sample, [sample, { ...sample, timings: { total: 42 } }]), 36)
+  assert.equal(timingText(sample), '')
+  assert.match(timingText({ timings: { wait: 1, sample: 4.15, total: 5.15 } }), /等待内存.*采样.*合计/)
 })
 
 test('group and hidden are optional generation settings', () => {

@@ -18,6 +18,11 @@ export const isPiJob = job => typeof job?.client_id === 'string' && Boolean(job.
 // A distinct prefix lets this page reconcile its own POST without labelling it Pi.
 export const studioClientId = () => STUDIO_PREFIX + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('')
 
+export function formatScale(value) {
+  const number = Number(value)
+  return Number(number.toFixed(2)) === number ? number.toFixed(2) : String(number)
+}
+
 export function renderMode(job) {
   if (job?.mode === 'controlnet' || job?.control === 'canny') return 'canny'
   if (job?.mode === 'image-to-image' || job?.source_width) return 'edit'
@@ -60,7 +65,8 @@ export function generationPayload(settings) {
   if (settings.hidden) payload.hidden = true
   if (settings.review) {
     if (capabilities.vision !== true) throw new Error('视觉模型不可用；请取消勾选复核或安装模型后重试。')
-    payload.review_prompt = prompt
+    payload.review_prompt = settings.reviewPrompt?.trim() || prompt
+    if (payload.review_prompt.length > 3000) throw new Error('复核要求不能超过 3000 字。')
   }
   if (mode !== 'text') payload.image_data = source
   if (mode === 'canny') {
@@ -142,6 +148,7 @@ export function sampling(job) {
 export function resultImageId(job) {
   if (!job || job.mode === 'vision') return
   if (job.state === 'done') return isJobId(job.result_id) ? job.result_id : job.id
+  if (isTerminal(job) && isJobId(job.batch_ids?.at(-1))) return job.batch_ids.at(-1)
   if (isTerminal(job) && job.attempt === 2 && isJobId(job.first?.id)) return job.first.id
 }
 
@@ -275,7 +282,8 @@ export function workflowNodes(draft, run) {
     cells.result = ['done', '已保存到图库']
   } else {
     cells[phase] = current
-    if (terminal) cells.result = resultImageId(job) ? ['ready', '首图已保存'] : ['skip', '未产出图片']
+    if (terminal) cells.result = resultImageId(job) ?
+      ['ready', job.batch_ids?.length ? `已保存 ${job.batch_ids.length} 张` : '首图已保存'] : ['skip', '未产出图片']
   }
   return cells
 }

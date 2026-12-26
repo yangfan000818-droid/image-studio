@@ -20,13 +20,14 @@ import threading
 import time
 import warnings
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -34,13 +35,14 @@ from PIL import ExifTags, Image, ImageChops, ImageCms, ImageMath, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from script import controlnet, lora_compat, vision
+from script import controlnet, lora_compat, prompt_budget, vision
 from script.render_admission import DRAFT_ID, PROTOCOL
 
 ROOT = Path(__file__).resolve().parent
 DEFAULT_MODEL = 'z-image-turbo'
 MODEL = dict(name='Z-Image-Turbo', precision='BF16', quantization=None, steps=9, cli='mflux-generate-z-image-turbo')
 CONTROLNET_WEIGHTS = ROOT / 'models' / controlnet.MODEL
+BASE_WEIGHTS = ROOT / 'models' / f"{DEFAULT_MODEL}-mflux-{MODEL['precision'].lower()}"
 OUTPUT = Path.home() / 'Pictures/Z-Image'
 OMLX = Path.home() / '.omlx'
 ID_PATTERN = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}')
@@ -55,6 +57,7 @@ MODEL_WAIT_SECONDS = 360
 HANDOFF_TTL = 10
 TTL_WRITE_TIMEOUT = 5
 RENDER_STALL_TIMEOUT = 600
+RENDER_EXIT_TIMEOUT = 30
 CLIENT_ID_PATTERN = re.compile(r'[0-9a-fA-F-]{16,64}')
 CLIENT_CANCEL_TTL = 30
 MAX_PENDING_CANCELLATIONS = 256
@@ -99,6 +102,34 @@ class VisionRequest(ImageInput):
         return self
 
 
+class TokenRequest(Prompt):
+    lora: str | None = Field(default=None, max_length=64)
+    control: Literal['canny'] | None = None
+
+
+class Batch(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True, allow_inf_nan=False)
+    field: Literal['seed', 'steps', 'lora_scale', 'control_strength', 'image_strength']
+    values: list[int | float] = Field(min_length=2, max_length=8)
+
+    @model_validator(mode='after')
+    def valid_values(self):
+        if len(set(self.values)) != len(self.values):
+            raise ValueError('对照参数不能重复')
+        for value in self.values:
+            if self.field == 'seed':
+                valid = isinstance(value, int) and 0 <= value <= 4294967295
+            elif self.field == 'steps':
+                valid = isinstance(value, int) and 1 <= value <= 20
+            elif self.field == 'lora_scale':
+                valid = 0 < value <= LORA_MAX_SCALE
+            else:
+                valid = 0 <= value <= 1
+            if not valid:
+                raise ValueError('对照参数取值无效')
+        return self
+
+
 class Settings(Prompt, ImageInput):
     width: OutputSide = 768
     height: OutputSide = 1024
@@ -115,6 +146,27 @@ class Settings(Prompt, ImageInput):
     check_box: list[int] | None = Field(default=None, min_length=4, max_length=4)
     group: GroupName | None = None
     hidden: bool = False
+    batch: Batch | None = None
+
+    @model_validator(mode='after')
+    def check_batch(self):
+        if not self.batch:
+            return self
+        if self.retry_prompt:
+            raise ValueError('批量对照与自动补画请分开提交')
+        field = self.batch.field
+        if field == 'lora_scale' and not self.lora:
+            raise ValueError('对照风格强度需要选择 LoRA')
+        if field == 'control_strength' and not self.control:
+            raise ValueError('对照轮廓强度需要使用 Canny')
+        if field == 'image_strength':
+            if self.control or self.image_data is None:
+                raise ValueError('对照原图保留度需要使用普通图生图')
+            # mflux Config.init_time_step only distinguishes these integer steps.
+            starts = {max(1, int(self.steps * value)) if value else 0 for value in self.batch.values}
+            if len(starts) != len(self.batch.values):
+                raise ValueError('当前步数下部分保留度对应相同的重绘起点，请拉开数值或提高步数')
+        return self
 
     @model_validator(mode='after')
     def check_control(self):
@@ -145,6 +197,12 @@ class Verdict(BaseModel):
     evidence: str = Field(min_length=1, max_length=2000)
     verdict: Literal['pass', 'fail', 'uncertain']
     fix: str = Field(max_length=1500)
+
+
+class HistoryPage(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    ids: list[HistoryId] = Field(min_length=1, max_length=48)
+    show_hidden: bool = False
 
 
 class ClearHistory(BaseModel):
@@ -323,6 +381,12 @@ def lora_entry(ident):
     return entry
 
 
+def effective_prompt(prompt, entry):
+    if entry and entry['trigger'] and entry['trigger'] not in prompt:
+        return f'{entry["trigger"]} {prompt}'
+    return prompt
+
+
 async def prepare_lora_request(lora, lora_scale, prompt):
     if lora is None:
         if lora_scale is not None:
@@ -334,11 +398,9 @@ async def prepare_lora_request(lora, lora_scale, prompt):
     scale = entry['scale'] if lora_scale is None else float(lora_scale)
     if not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE):
         raise LoraError('LoRA 强度必须大于 0 且不超过 1.5', 422)
-    effective = prompt
-    if entry['trigger'] and entry['trigger'] not in prompt:
-        effective = f'{entry["trigger"]} {prompt}'
-        if len(effective) > PROMPT_LIMIT:
-            raise LoraError('添加 LoRA 触发词后提示词超过 3000 字符，请缩短提示词', 422)
+    effective = effective_prompt(prompt, entry)
+    if len(effective) > PROMPT_LIMIT:
+        raise LoraError('添加 LoRA 触发词后提示词超过 3000 字符，请缩短提示词', 422)
     await verify_lora(entry)
     fields = {'lora': entry['id'], 'lora_scale': scale}
     if effective != prompt:
@@ -365,7 +427,7 @@ def snapshot_lora(entry, folder):
     return snapshot
 
 
-async def prepare_lora_job(job, folder):
+async def prepare_lora_job(job, folder, *, reuse=False):
     if 'lora' not in job:
         if 'lora_scale' in job:
             raise LoraError('任务缺少 lora 但带有 lora_scale', 409)
@@ -378,6 +440,8 @@ async def prepare_lora_job(job, folder):
     effective = job.get('effective_prompt', job['prompt'])
     if not isinstance(effective, str) or not (1 <= len(effective) <= PROMPT_LIMIT):
         raise LoraError('任务中的实际提示词无效', 409)
+    if reuse and (folder / entry['file']).is_file():
+        return folder / entry['file'], float(scale), effective
     task = asyncio.create_task(asyncio.to_thread(snapshot_lora, entry, folder))
     path, cancelled = await await_task_with_cancel(task)
     if cancelled:
@@ -853,6 +917,7 @@ def header_dimensions(raw, declared_format):
 
 
 def save_image(folder, job):
+    started = time.monotonic()
     with Image.open(folder / 'image.png') as image:
         if image.size != (job['width'], job['height']):
             raise ValueError('Unexpected image dimensions')
@@ -863,8 +928,12 @@ def save_image(folder, job):
     if active and active[1] == folder / 'source.png':
         app.state.active_source = None
         job.pop('has_source', None)
+    if 'timings' in job:
+        timings = job['timings']
+        timings['save'] = round(time.monotonic() - started, 3)
+        timings['total'] = round(sum(timings.values()), 3)
     record = {key: value for key, value in job.items()
-              if key not in ('progress_step', 'progress_steps', 'first', 'result_id', 'has_source')}
+              if key not in ('progress_step', 'progress_steps', 'first', 'result_id', 'has_source', 'batch_ids')}
     record.update(state='done', step=job['steps'], id=job.get('result_id', job['id']))
     (folder / 'params.json').write_text(json.dumps(record, ensure_ascii=False, indent=2))
     folder.rename(OUTPUT / record['id'])
@@ -991,10 +1060,16 @@ async def run_vision(path, question, review, lock):
     return {**result, 'model': vision.MODEL, 'seconds': round(time.monotonic() - started, 2)}
 
 
-async def render(job, folder, lock):
+async def render(job, folder, lock, *, shared=None):
+    preparing = time.monotonic()
+    private = shared or folder
     is_canny = job.get('control') == 'canny'
     if is_canny:
-        cli, weights = controlnet_cli(), folder / 'union'
+        cli, weights = controlnet_cli(), private / 'union'
+    else:
+        cli = Path(sys.executable).parent / MODEL['cli']
+        weights = BASE_WEIGHTS
+    if is_canny and not (shared and weights.is_dir()):
         stop = threading.Event()
         check = asyncio.create_task(asyncio.to_thread(controlnet.snapshot, CONTROLNET_WEIGHTS, weights, stop))
         try:
@@ -1006,13 +1081,14 @@ async def render(job, folder, lock):
             except controlnet.WeightsError:
                 pass  # The request was cancelled while checking the snapshot.
             raise
-    else:
-        cli = Path(sys.executable).parent / MODEL['cli']
-        weights = ROOT / 'models' / f"{job['model']}-mflux-{MODEL['precision'].lower()}"
-    lora = await prepare_lora_job(job, folder)
+    lora = await prepare_lora_job(job, private, reuse=shared is not None)
     lora_path, lora_scale, prompt = lora if lora else (None, None, job['prompt'])
     args = build_render_args(job, folder, cli, weights, lora_path, lora_scale)
     start = time.monotonic()
+    timings = job.setdefault('timings', {})
+    timings['weights'] = round(start - preparing, 3)
+    sampling_started = None
+    sampling_finished = None
     tail = ''
     async with model_process(args, lock) as proc:
         try:
@@ -1034,10 +1110,19 @@ async def render(job, folder, lock):
             if progress:
                 step, steps = map(int, progress[-1])
                 if steps > 0:
+                    if sampling_started is None:
+                        sampling_started = time.monotonic()
+                    if step >= steps and sampling_finished is None:
+                        sampling_finished = time.monotonic()
                     job['progress_step'] = min(step, steps)
                     job['progress_steps'] = steps
                     job['state'] = 'generating' if step < steps else 'saving'
-        if await proc.wait() or not (folder / 'image.png').is_file():
+        try:
+            exit_code = await asyncio.wait_for(proc.wait(), timeout=RENDER_EXIT_TIMEOUT)
+        except TimeoutError:
+            logging.error('MFLUX did not exit within %ss after EOF', RENDER_EXIT_TIMEOUT)
+            raise RuntimeError('MFLUX exit timed out') from None
+        if exit_code or not (folder / 'image.png').is_file():
             logging.error('MFLUX exited %s: %s', proc.returncode, tail[-1200:])
             raise RuntimeError('MFLUX failed')
         if lora_path is not None and 'unmatched keys in LoRA file' in tail:
@@ -1049,13 +1134,20 @@ async def render(job, folder, lock):
                 if secret:
                     summary = summary.replace(secret, '[prompt]')
             logging.warning('LoRA %s loaded with unmatched keys: %s', job.get('lora'), summary)
-    job['seconds'] = round(time.monotonic() - start, 2)
+    finished = time.monotonic()
+    job['seconds'] = round(finished - start, 2)
+    if sampling_started is None:
+        timings['render'] = job['seconds']
+    else:
+        timings['load'] = round(sampling_started - start, 3)
+        timings['sample'] = round((sampling_finished or finished) - sampling_started, 3)
+        timings['decode'] = round(finished - (sampling_finished or finished), 3)
     memory = re.search(r'Peak MLX memory: ([\d.]+) GB', tail)
     job['peak_gb'] = float(memory[1]) if memory else None
     job['step'] = job['steps']
-    if lora_path is not None:
+    if not shared and lora_path is not None:
         lora_path.unlink()
-    if is_canny:
+    if not shared and is_canny:
         shutil.rmtree(weights)
 
 
@@ -1153,10 +1245,16 @@ def needs_retry(job):
     return verdict == 'fail' or job.get('color_percent', 100) < 0.1
 
 
-async def render_attempt(job, folder, lock):
+async def render_attempt(job, folder, lock, shared=None):
     job['state'] = 'loading'
-    await render(job, folder, lock)
+    if shared is None:
+        await render(job, folder, lock)
+    else:
+        await render(job, folder, lock, shared=shared)
+    started = time.monotonic()
     await inspect_render(job, folder, lock)
+    if job.get('review_prompt') or job.get('check_color'):
+        job['timings']['review'] = round(time.monotonic() - started, 3)
     save_image(folder, job)
     app.state.history_revision += 1
 
@@ -1171,10 +1269,63 @@ def _finish_job(job):
     _clear_active_source(job['id'])
     job.pop('has_source', None)
     remember_terminal_job(job)
+    if job.get('batch_ids'):
+        # The first image is also the job ID. Its own state always stays done.
+        keys = ('state', 'message', 'batch_ids', 'batch_index', 'elapsed_seconds')
+        outcome = {key: job[key] for key in keys if key in job}
+        try:
+            update_history_records([job['id']], {'batch_outcome': outcome})
+            app.state.history_revision += 1
+        except (HTTPException, OSError):
+            logging.exception('Cannot persist batch outcome for %s', job['id'])
+
+
+async def render_series(job, workspace, lock, retry):
+    # Only a completed image directory leaves this private workspace. The source
+    # and verified model files live until the last process has been reaped.
+    batch = job.get('batch')
+    base = dict(job)
+    values = batch['values'] if batch else (None, None)
+    for index, value in enumerate(values, 1):
+        if index > 1:
+            if retry:
+                if not needs_retry(job):
+                    return
+                base['first'] = {key: job[key] for key in ('id', 'vision', 'color_percent') if key in job}
+                base.pop('effective_prompt', None)
+                base.update(retry, attempt=2, retry_of=job['id'])
+            job.clear()
+            job.update(base, result_id=new_job_id(), timings={}, step=0)
+        if batch:
+            job.update(batch_index=index, **{batch['field']: value})
+        try:
+            folder = workspace / f'image-{index}'
+            folder.mkdir()
+            if job.get('has_source'):
+                os.link(workspace / 'source.png', folder / 'source.png')
+            await render_attempt(job, folder, lock, shared=workspace)
+        except Exception:
+            if not (retry and index == 2):
+                raise
+            logging.exception('Second attempt failed')
+            job.update(state='error', message=f'首图 {job["id"]} 已保存，补画失败。')
+            return
+        finally:
+            if job['state'] != 'done':
+                job.pop('result_id', None)
+        if batch:
+            job['batch_ids'].append(job.get('result_id', job['id']))
+            # Give cancellation a chance between items even with fast workers.
+            if index < len(values):
+                job.pop('result_id', None)
+                job['state'] = 'preparing'
+                await asyncio.sleep(0)
 
 
 async def generate(job, source_data=None, retry=None):
     try:
+        started = time.monotonic()
+        job['timings'] = {}
         with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='.generating-') as folder:
             folder = Path(folder)
             if source_data is not None:
@@ -1190,69 +1341,38 @@ async def generate(job, source_data=None, retry=None):
                 job['has_source'] = True
                 app.state.active_source = (job['id'], folder / 'source.png')
                 source_data = None
+                job['timings']['source'] = round(time.monotonic() - started, 3)
             else:
                 job['mode'] = 'text-to-image'
             with render_lock_file() as lock:
+                waiting = time.monotonic()
                 await acquire_render_lock(lock, job)
-                if not retry:
+                job['timings']['wait'] = round(time.monotonic() - waiting, 3)
+                if retry or job.get('batch'):
+                    await render_series(job, folder, lock, retry)
+                else:
                     await render_attempt(job, folder, lock)
-                    return
-                # Publish the first image independently so a cancelled or failed
-                # second attempt cannot destroy it. Keep one client-facing job ID.
-                with tempfile.TemporaryDirectory(dir=OUTPUT, prefix='.generating-') as extra:
-                    extra = Path(extra)
-                    if (folder / 'source.png').exists():
-                        os.link(folder / 'source.png', extra / 'source.png')
-                    second = dict(job, retry_of=job['id'])
-                    second.pop('effective_prompt', None)
-                    second.pop('has_source', None)
-                    second.update(retry)
-                    await render_attempt(job, folder, lock)
-                    if not needs_retry(job):
-                        return
-                    first = {key: job[key] for key in ('id', 'vision', 'color_percent') if key in job}
-                    job.clear()
-                    job.update(second, result_id=new_job_id(), first=first, attempt=2)
-                    if (extra / 'source.png').is_file():
-                        job['has_source'] = True
-                        app.state.active_source = (job['id'], extra / 'source.png')
-                    try:
-                        await render_attempt(job, extra, lock)
-                    except Exception:
-                        logging.exception('Second attempt failed')
-                        job.update(state='error', message=f'首图 {first["id"]} 已保存，补画失败。')
-                    finally:
-                        if job['state'] != 'done':
-                            job.pop('result_id', None)
-                    _finish_job(job)
     except asyncio.CancelledError:
         job['state'] = 'cancelled'
-        _finish_job(job)
         raise
     except SourceImageError as exc:
         job.update(state='error', message=str(exc))
-        _finish_job(job)
     except AdmissionUnavailable:
         job.update(state='error', message='oMLX 交接保护未启用，请通过交接启动脚本重新启动 oMLX。')
-        _finish_job(job)
     except HandoffConfigError as exc:
         job.update(state='error', message=str(exc))
-        _finish_job(job)
     except LoraError as exc:
         logging.error('LoRA preparation failed: %s', exc)
         job.update(state='error', message=str(exc))
-        _finish_job(job)
     except controlnet.WeightsError as exc:
         logging.warning('ControlNet weight check failed: %s', exc)
         job.update(state='error', message='Canny ControlNet 权重校验失败，请重新核对本地模型。')
-        _finish_job(job)
     except Exception:
         logging.exception('Image generation failed')
         job.update(state='error', message='无法安全取得模型内存，或生图失败。请检查 oMLX 状态和运行日志。')
-        _finish_job(job)
     finally:
-        _clear_active_source(job['id'])
-        job.pop('has_source', None)
+        job['elapsed_seconds'] = round(time.monotonic() - started, 3)
+        _finish_job(job)
 
 
 async def analyze(job, request):
@@ -1470,6 +1590,7 @@ async def status():
             'capabilities': {'image_to_image': True, 'controlnet_canny': canny_available(),
                              'canny_preview': canny_preview_available(),
                              'client_cancellation': True, 'history_revision': True,
+                             'batch': True, 'prompt_tokens': True, 'gallery_index': True,
                              'vision': vision.installed(), 'vision_model': vision.MODEL}}
 
 
@@ -1486,8 +1607,30 @@ async def job_status(image_id: str):
         return terminal['job']
     record = await asyncio.to_thread(history_record, OUTPUT / image_id)
     if record is not None:
+        if record.get('batch_id') == image_id:
+            return await asyncio.to_thread(saved_batch_status, record)
         return record
     raise HTTPException(404, '找不到该任务')
+
+
+def saved_batch_status(first):
+    outcome = first.get('batch_outcome')
+    ids = outcome.get('batch_ids') if isinstance(outcome, dict) else None
+    if not isinstance(ids, list) or not ids or ids[0] != first['id'] or len(ids) > 8:
+        raise HTTPException(409, '批次未正常结束，请在图库查看已保存的图片。')
+    item = first
+    for image_id in ids[1:]:
+        if not isinstance(image_id, str) or not ID_PATTERN.fullmatch(image_id):
+            raise HTTPException(409, '批次记录无效。')
+        item = history_record(OUTPUT / image_id)
+        if not item or item.get('batch_id') != first['id']:
+            raise HTTPException(409, '批次图片已变更，请在图库查看剩余图片。')
+    job = dict(item, id=first['id'])
+    job.pop('batch_outcome', None)
+    job.update(outcome)
+    if job['state'] == 'done':
+        job['result_id'] = ids[-1]
+    return job
 
 
 @app.get('/api/jobs/{image_id}/source.png')
@@ -1515,6 +1658,7 @@ def _active_job_protected_ids():
     protected = set()
     job = app.state.job
     if isinstance(job, dict):
+        protected.update(job.get('batch_ids', ()))
         for key in ('id', 'result_id', 'source_image_id'):
             value = job.get(key)
             if isinstance(value, str) and value:
@@ -1622,6 +1766,35 @@ async def start_vision(request: VisionRequest):
         return job
 
 
+async def prompt_usage(text, control):
+    weights = CONTROLNET_WEIGHTS if control else BASE_WEIGHTS
+    try:
+        return await asyncio.to_thread(prompt_budget.measure, weights, text)
+    except FileNotFoundError:
+        raise HTTPException(503, '未找到本地分词器，请检查模型文件。') from None
+    except Exception:
+        logging.exception('Failed to read the local prompt tokenizer')
+        raise HTTPException(503, '本地分词器加载失败，请检查模型文件。') from None
+
+
+@app.post('/api/tokens')
+async def count_tokens(request: TokenRequest):
+    try:
+        entry = lora_entry(request.lora) if request.lora else None
+    except LoraError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
+    text = effective_prompt(request.prompt, entry)
+    usage = await prompt_usage(text, request.control)
+    return {**usage, 'trigger_added': text != request.prompt}
+
+
+async def validate_budget(prompt, fields, control, label):
+    usage = await prompt_usage(fields.get('effective_prompt', prompt), control)
+    if usage['remaining'] < 0:
+        raise HTTPException(422, f"{label}连同模板共 {usage['tokens']} Token，超过 {usage['limit']} 上限。"
+                            f"请缩短至少 {-usage['remaining']} Token，超出部分从「{usage['overflow']}」附近开始。")
+
+
 @app.post('/api/generate', status_code=202)
 async def start(settings: Settings):
     if settings.width * settings.height > MAX_OUTPUT_PIXELS:
@@ -1635,9 +1808,11 @@ async def start(settings: Settings):
         app.state.submission = submission
     try:
         lora_fields = await prepare_lora_request(settings.lora, settings.lora_scale, settings.prompt)
+        await validate_budget(settings.prompt, lora_fields, settings.control, '提示词')
         retry = None
         if settings.retry_prompt:
             retry = await prepare_lora_request(settings.lora, settings.lora_scale, settings.retry_prompt)
+            await validate_budget(settings.retry_prompt, retry, settings.control, '补画提示词')
             retry['prompt'] = settings.retry_prompt
             if settings.seed is None:
                 retry['seed'] = secrets.randbits(32)
@@ -1667,6 +1842,9 @@ async def start(settings: Settings):
             job['steps'] = controlnet.STEPS
     if settings.seed is None:
         job['seed'] = secrets.randbits(32)
+    if settings.batch:
+        job.update(batch_id=job['id'], batch_index=1, batch_ids=[])
+        job[settings.batch.field] = settings.batch.values[0]
     app.state.job = job
     app.state.worker = asyncio.create_task(generate(job, settings.image_data, retry))
     return job
@@ -1701,7 +1879,13 @@ async def cancel_by_client(client_id: str):
             return {'client_id': client_id, 'state': 'cancelled'}
         job = app.state.job
         worker = app.state.worker
-        if not job or job.get('client_id') != client_id or not worker or worker.done():
+        if job and job.get('client_id') == client_id and (not worker or worker.done()):
+            return job
+        if not job or job.get('client_id') != client_id:
+            purge_terminal_jobs()
+            for entry in reversed(app.state.terminal_jobs.values()):
+                if entry['job'].get('client_id') == client_id:
+                    return entry['job']
             remember_pending_cancellation(client_id)
             return {'client_id': client_id, 'state': 'cancelled'}
         if not worker.cancelling():
@@ -1730,13 +1914,68 @@ def history_record(folder):
     return None
 
 
+@app.get('/api/templates')
+def templates():
+    fields = {'prompt', 'review_prompt', 'width', 'height', 'steps', 'seed', 'lora', 'lora_scale'}
+    presets = []
+    for path in sorted((ROOT / 'script').glob('*/*.json')):
+        if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+            if not isinstance(data, dict) or data.get('id') != path.stem:
+                continue
+            settings = Settings.model_validate({key: data[key] for key in fields if key in data})
+        except (OSError, ValueError):
+            continue
+        name = data.get('name')
+        presets.append(dict(settings.model_dump(include=fields), mode='text-to-image',
+                            name=name if isinstance(name, str) and name else path.stem))
+    return presets
+
+
+@lru_cache(maxsize=8192)
+def history_summary(folder, version):
+    record = history_record(folder)
+    if record is not None:
+        return {'id': folder.name, 'version': version, 'group': record.get('group'),
+                'hidden': record.get('hidden') is True}
+
+
+@app.get('/api/gallery')
+def gallery(show: str = ''):
+    # Keep the full group index small. Edits replace params.json atomically.
+    entries = []
+    for folder in sorted(OUTPUT.iterdir(), reverse=True):
+        if not ID_PATTERN.fullmatch(folder.name) or folder.is_symlink():
+            continue
+        try:
+            params = (folder / 'params.json').lstat()
+            if not stat.S_ISREG(params.st_mode) or not stat.S_ISREG((folder / 'image.png').lstat().st_mode):
+                continue
+        except OSError:
+            continue
+        summary = history_summary(folder, f'{params.st_ino}-{params.st_ctime_ns}')
+        if summary and (show == '1' or not summary['hidden']):
+            entries.append(summary)
+    return entries
+
+
+@app.post('/api/history/page')
+def history_page(page: HistoryPage):
+    entries = (history_record(OUTPUT / image_id) for image_id in page.ids)
+    return [item for item in entries if item and (page.show_hidden or item.get('hidden') is not True)]
+
+
 @app.get('/api/history')
-def history(show: str = ''):
+def history(show: str = '', limit: Annotated[int | None, Query(ge=1)] = None):
     records = []
     for folder in sorted(OUTPUT.iterdir(), reverse=True):
         record = history_record(folder)
         if record is not None and (show == '1' or record.get('hidden') is not True):
             records.append(record)
+            if limit and len(records) >= limit:
+                break
     return records
 
 
@@ -1771,6 +2010,9 @@ async def update_history(request: UpdateHistory):
     updates = request.model_dump(exclude={'ids'}, exclude_unset=True)
     async with app.state.control_lock:
         require_history_idle()
+        job = app.state.job
+        if _worker_active() and job and job.get('batch') and set(request.ids) & _active_job_protected_ids():
+            raise HTTPException(409, '请在本批生成结束后修改图片分组或隐藏状态。')
         app.state.history_updating = True
     try:
         records, cancelled = await await_task_with_cancel(asyncio.create_task(asyncio.to_thread(
@@ -1818,7 +2060,7 @@ def trash_history(ids):
 def _job_references_deleted(job, deleted):
     if not job or job.get('mode') == 'vision':
         return False
-    ids = []
+    ids = list(job.get('batch_ids', ()))
     if job.get('state') == 'done':
         ids.extend((job['id'], job.get('result_id')))
     if isinstance(job.get('first'), dict):

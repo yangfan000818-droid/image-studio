@@ -41,6 +41,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.temp
         self.lora_dir = self.root / 'models/loras'
+        self.enterContext(mock.patch.object(server.prompt_budget, 'measure', return_value={'remaining': 500}))
         self.lora_dir.mkdir(parents=True)
         (self.root / 'script').mkdir()
         self.manifest = self.root / 'script/loras.json'
@@ -475,6 +476,39 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[lora_index + 2], '0.75')
         self.assertEqual(call.kwargs['env']['HF_HUB_OFFLINE'], '1')
         self.assertEqual(call.kwargs['env']['TRANSFORMERS_OFFLINE'], '1')
+
+    async def test_batch_reuses_one_private_lora_snapshot_until_last_process_exits(self):
+        self.write_manifest([self.write_lora('mj', b'weights', trigger='MJSTYLE')])
+        calls = []
+
+        @contextlib.asynccontextmanager
+        async def process(args, lock):
+            index = args.index('--lora')
+            path = Path(args[index + 1])
+            self.assertEqual(path.read_bytes(), b'weights')
+            calls.append((path, float(args[index + 2])))
+            Image.new('RGB', (512, 512)).save(args[args.index('--output') + 1])
+            proc = mock.Mock()
+            proc.stdin.drain = mock.AsyncMock()
+            proc.stdout.read = mock.AsyncMock(return_value=b'')
+            proc.wait = mock.AsyncMock(return_value=0)
+            yield proc
+            proc.stdin.write.assert_called_once_with(b'MJSTYLE boat')
+
+        with mock.patch.object(server, 'OMLX', self.root), \
+                mock.patch.object(server, 'acquire_render_lock'), \
+                mock.patch.object(server, 'model_process', process), \
+                mock.patch.object(server, 'snapshot_lora', wraps=server.snapshot_lora) as snapshot:
+            job = await server.start(server.Settings(
+                prompt='boat', width=512, height=512, lora='mj',
+                batch={'field': 'lora_scale', 'values': [0.5, 0.8]}))
+            await server.app.state.worker
+        self.assertEqual(job['state'], 'done')
+        snapshot.assert_called_once()
+        self.assertEqual([scale for _, scale in calls], [0.5, 0.8])
+        self.assertEqual(calls[0][0], calls[1][0])
+        self.assertFalse(calls[0][0].exists())
+        self.assertFalse(list(self.output.rglob('*.safetensors')))
 
     async def test_base_render_does_not_pass_lora(self):
         call = await self.render_with_mock_process()

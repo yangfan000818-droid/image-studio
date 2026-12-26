@@ -20,6 +20,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(server.prompt_budget, 'measure', return_value={'remaining': 500}))
         self.output = root / 'output'
         self.enterContext(patch.object(server, 'OUTPUT', self.output))
         self.enterContext(patch.object(server, 'OMLX', root / 'omlx'))
@@ -64,6 +65,40 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(record.json()['hidden'])
         image = await self.client.get(f'/images/{self.newer}/image.png')
         self.assertEqual(image.status_code, 200)
+
+    async def test_templates_expose_only_valid_base_settings(self):
+        root = self.output.parent
+        folder = root / 'script' / 'example'
+        folder.mkdir(parents=True)
+        settings = dict(id='boat', name='帆船', prompt='sailboat', width=1024, height=1280, steps=9,
+                        review_prompt='blue sail', lora=None, lora_scale=None, seed=0, style_recipe={'x': 'y'})
+        (folder / 'boat.json').write_text(json.dumps(settings))
+        (folder / 'duplicate.json').write_text(json.dumps(settings))
+        (folder / 'bad.json').write_text(json.dumps(dict(settings, id='bad', width=100)))
+        (folder / 'broken.json').write_text('{')
+        with patch.object(server, 'ROOT', root):
+            response = await self.client.get('/api/templates')
+        self.assertEqual(response.status_code, 200)
+        expected = {key: value for key, value in settings.items() if key not in ('id', 'style_recipe')}
+        self.assertEqual(response.json(), [dict(expected, mode='text-to-image')])
+
+    async def test_gallery_index_tracks_edits_and_fetches_one_page_in_requested_order(self):
+        self.save(self.older)
+        self.save(self.newer, hidden=True)
+        index = (await self.client.get('/api/gallery')).json()
+        self.assertEqual([item['id'] for item in index], [self.older])
+        self.assertNotIn('prompt', index[0])
+        self.assertEqual([r['id'] for r in await self.get_history('?limit=1')], [self.older])
+        self.assertEqual([r['id'] for r in await self.get_history('?show=1&limit=1')], [self.newer])
+        ids = [self.older, self.newer]
+        response = await self.client.post('/api/history/page', json={'ids': ids})
+        self.assertEqual([item['id'] for item in response.json()], [self.older])
+        await self.client.post('/api/history/update', json={'ids': ids, 'group': '新组'})
+        updated = (await self.client.get('/api/gallery?show=1')).json()
+        self.assertEqual([item['group'] for item in updated], ['新组', '新组'])
+        self.assertNotEqual(index[0]['version'], updated[1]['version'])
+        response = await self.client.post('/api/history/page', json={'ids': ids, 'show_hidden': True})
+        self.assertEqual([item['id'] for item in response.json()], ids)
 
     async def test_group_hide_and_restore_existing_images(self):
         self.save(self.older, seed=42)

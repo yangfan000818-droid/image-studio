@@ -8,6 +8,8 @@ import { Type } from "typebox";
 const BASE_URL = "http://127.0.0.1:7860";
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 24 * 1024 * 1024;
+const DEFAULT_IMAGE_STRENGTH = 0.75;
+const HISTORY_LIMIT = 10;
 const STATUS_TIMEOUT_MS = 10_000;
 const SUBMIT_TIMEOUT_MS = 30_000;
 const IMAGE_TIMEOUT_MS = 20_000;
@@ -332,7 +334,8 @@ async function runJob(endpoint: "generate" | "vision", settings: JsonObject, sig
 		throw error;
 	}
 	const finished = await waitForJob(job.id, signal, onUpdate, stage);
-	if (finished.state !== "done") {
+	const savedFirst = endpoint === "generate" && isObject(finished.first) && isValidJobId(finished.first.id);
+	if (finished.state !== "done" && !savedFirst) {
 		throw new Error(typeof finished.message === "string" ? finished.message : `任务 ${finished.state}`);
 	}
 	return finished;
@@ -349,9 +352,12 @@ const renderFields = {
 };
 
 async function generationResult(finished: Job, signal: AbortSignal | undefined) {
-	const id = isValidJobId(finished.result_id) ? finished.result_id : finished.id;
-	const first = finished.first;
-	const note = isObject(first) ? `首图 ${finished.id} · ${visionText(first.vision)} 已补画一次，停止重试。\n` : "";
+	const first = isObject(finished.first) ? finished.first : undefined;
+	const fallback = finished.state !== "done" && first && isValidJobId(first.id) ? first.id : undefined;
+	const id = fallback ?? (isValidJobId(finished.result_id) ? finished.result_id : finished.id);
+	const report = fallback ? first?.vision : finished.vision;
+	const note = first && !fallback ? `首图 ${finished.id} · ${visionText(first.vision)} 已补画一次，停止重试。\n` : "";
+	signal?.throwIfAborted();
 	let image: string | undefined;
 	let previewFailed = false;
 	try {
@@ -362,11 +368,14 @@ async function generationResult(finished: Job, signal: AbortSignal | undefined) 
 	}
 	const style = finished.lora ? `，LoRA ${finished.lora} 强度 ${finished.lora_scale}` : "";
 	const control = finished.control === "canny" ? `，Canny 强度 ${finished.control_strength}` : "";
-	const reuse = isReviewReport(finished.vision) ? ["本条消息已有成图复核报告，请直接复用，不必再用其他看图工具核对。"] : [];
+	signal?.throwIfAborted();
+	const reason = finished.state === "cancelled" ? "补画已取消" : "补画失败";
+	const label = fallback ? `${reason}。${finished.message || ""}\n已保留首图 ${id}` : `${note}已生成 ${id}`;
 	const lines = [
-		`${note}已生成 ${id}，${finished.width}×${finished.height}${style}${control}，查看 ${BASE_URL}/images/${id}/image.png`,
-		visionText(finished.vision), ...reuse,
+		`${label}，${finished.width}×${finished.height}${style}${control}，查看 ${BASE_URL}/images/${id}/image.png`,
+		visionText(report),
 	];
+	if (isReviewReport(report)) lines.push("本条消息已有成图复核报告，请直接复用，不必再用其他看图工具核对。");
 	if (previewFailed) lines.push("（成图预览未能载入，请通过上方链接查看原图）");
 	return {
 		content: [
@@ -447,7 +456,7 @@ function generationTool(name: string, label: string, edit: boolean) {
 				review_prompt: params.vision === false ? undefined : reviewPrompt ?? params.prompt,
 				retry_prompt: retry,
 			};
-			if (edit) settings.image_strength = editParams.image_strength ?? 0.75;
+			if (edit) settings.image_strength = editParams.image_strength ?? DEFAULT_IMAGE_STRENGTH;
 			if (lora !== undefined) {
 				settings.lora = lora;
 				if (params.lora_scale !== undefined) settings.lora_scale = params.lora_scale;
@@ -541,6 +550,19 @@ function imageCallInput(call: ToolCall, tool: ToolInfo): JsonObject | undefined 
 	}
 }
 
+function effectiveImageInput(name: string, input: JsonObject): JsonObject {
+	const canny = name === "z_image_canny";
+	const result: JsonObject = { ...input };
+	result.width ??= 768;
+	result.height ??= 1024;
+	result.steps ??= canny ? 20 : 9;
+	if (canny) result.control_strength ??= 0.85;
+	if (name === "z_image_edit") result.image_strength ??= DEFAULT_IMAGE_STRENGTH;
+	result.vision = input.vision !== false;
+	result.review_prompt = result.vision ? input.review_prompt ?? input.instruction ?? input.prompt : undefined;
+	return result;
+}
+
 async function imageCallKey(name: string, input: JsonObject, tool: ToolInfo, resolveSourcePath: (filename: string) => Promise<string>) {
 	if (name === "z_image_vision" && (typeof input.question !== "string" || !input.question.trim())) return;
 	if (name === "z_image_vision" || name === "z_image_edit" || name === "z_image_canny") {
@@ -558,10 +580,11 @@ async function imageCallKey(name: string, input: JsonObject, tool: ToolInfo, res
 		const requirement = !skip && typeof input.review_prompt === "string" ? input.review_prompt.trim() : null;
 		return JSON.stringify([name, input.image_id, skip, requirement]);
 	}
+	const effective = effectiveImageInput(name, input);
 	// Distinct prompts, seeds or other render parameters can be intentional variants.
 	const properties = (tool.parameters as { properties?: JsonObject }).properties;
-	return JSON.stringify([name, Object.keys(properties ?? input).filter(key => key !== "group" && key !== "hidden").sort().map(key => {
-		const value = input[key];
+	return JSON.stringify([name, Object.keys(properties ?? effective).filter(key => key !== "group" && key !== "hidden").sort().map(key => {
+		const value = effective[key];
 		return [key, typeof value === "string" && key !== "image_path" ? value.trim() : value];
 	})]);
 }
@@ -580,8 +603,8 @@ function rememberImageReport(entry: SessionEntry, reports: ImageReports) {
 		if (criterion) reviews.set(criterion, vision);
 		reports.set(id, reviews);
 	};
-	if (GENERATION_TOOLS.has(toolName) && details.state === "done") {
-		remember(isValidJobId(details.result_id) ? details.result_id : details.id, details.vision, true);
+	if (GENERATION_TOOLS.has(toolName)) {
+		if (details.state === "done") remember(isValidJobId(details.result_id) ? details.result_id : details.id, details.vision, true);
 		if (isObject(details.first)) remember(details.first.id, details.first.vision, true);
 	} else if (toolName === "z_image_review") {
 		remember(details.image_id, details.vision, details.default_review === true);
@@ -676,6 +699,26 @@ function registerImageCallGuard(pi: ExtensionAPI) {
 	});
 }
 
+function statusSummary(record: JsonObject, showHidden: boolean) {
+	if (!showHidden && record.hidden === true) {
+		if (TERMINAL_STATES.has(String(record.state))) return null;
+		const { id, state, progress_step, progress_steps } = record;
+		return { id, state, progress_step, progress_steps };
+	}
+	const keys = ["id", "state", "mode", "width", "height", "steps", "seed", "image_strength", "control_strength",
+		"lora", "lora_scale", "created", "seconds", "group", "hidden", "progress_step", "progress_steps", "result_id", "batch_index"];
+	const summary: JsonObject = {};
+	for (const key of keys) {
+		if (record[key] !== undefined) summary[key] = record[key];
+	}
+	if (typeof record.prompt === "string") {
+		const words = [...record.prompt];
+		summary.prompt = words.length > 80 ? words.slice(0, 80).join("") + "…" : record.prompt;
+	}
+	if (isObject(record.vision)) summary.verdict = record.vision.verdict;
+	return summary;
+}
+
 export default function (pi: ExtensionAPI) {
 	registerImageCallGuard(pi);
 	// Splash runs text-only. Keep the original images in the transcript for
@@ -765,22 +808,33 @@ export default function (pi: ExtensionAPI) {
 	pi.registerTool(defineTool({
 		name: "z_image_status",
 		label: "Z-Image 状态",
-		description: "查看本机 7860 的当前任务、Canny 和看图是否可用、画面风格和最近生成记录。默认不列隐藏图。",
+		description: "查看本机 7860 的当前任务、模型能力、画面风格和最近十条生成摘要。传 image_id 查询单张完整记录。",
 		parameters: Type.Object({
+			image_id: imageFields.image_id,
 			show_hidden: Type.Optional(Type.Boolean({ description: "仅在用户明确要求查找隐藏图片时传 true。" })),
 		}, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal) {
+			const showHidden = params.show_hidden === true;
+			const path = params.image_id ? `/api/history/${params.image_id}`
+				: `/api/history?${showHidden ? "show=1&" : ""}limit=${HISTORY_LIMIT}`;
 			const [statusValue, historyValue] = await Promise.all([
 				request("/api/status", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
-				request(params.show_hidden ? "/api/history?show=1" : "/api/history", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
+				request(path, { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
 			]);
 			if (!isObject(statusValue) || !("job" in statusValue)) throw new Error("Z-Image 服务返回了无效状态");
-			const status = { ...statusValue, job: statusValue.job === null ? null : asJob(statusValue.job) };
-			if (!Array.isArray(historyValue)) throw new Error("Z-Image 服务返回了无效历史");
-			const history = historyValue.slice(0, 10).map((item: unknown) => {
-				if (!isObject(item) || !isValidJobId(item.id)) throw new Error("Z-Image 服务返回了无效历史记录");
-				return item;
-			});
+			const status = { ...statusValue, job: statusValue.job === null ? null : statusSummary(asJob(statusValue.job), showHidden) };
+			const records = params.image_id ? [historyValue] : historyValue;
+			if (!Array.isArray(records)) throw new Error("Z-Image 服务返回了无效历史");
+			const history: JsonObject[] = [];
+			for (const item of records) {
+				if (!isObject(item) || !isValidJobId(item.id) || (params.image_id && item.id !== params.image_id)) {
+					throw new Error("Z-Image 服务返回了无效历史记录");
+				}
+				if (!showHidden && item.hidden === true) continue;
+				const record = params.image_id ? item : statusSummary(item, showHidden);
+				if (record) history.push(record);
+				if (history.length === HISTORY_LIMIT) break;
+			}
 			const details = { status, history };
 			return { content: [{ type: "text", text: JSON.stringify(details, null, 2) }], details };
 		},

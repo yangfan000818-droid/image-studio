@@ -122,16 +122,58 @@ test("Pi uses the same original attachment in the two ordered jobs and returns P
 	assert.deepEqual(result.content.at(-1), { type: "image", data: image, mimeType: "image/png" });
 });
 
-test("Pi history only lists hidden images when requested", async t => {
-	const hidden = { ...renderJob, group: "剪纸候选", hidden: true };
-	const calls = studio(t, { "/api/status": { job: null }, "/api/history": [], "/api/history?show=1": [hidden] });
+test("status requests ten summaries, with full history only by ID and hidden details only by opt-in", async t => {
+	const visible = { ...renderJob, prompt: "帆船".repeat(200), review_prompt: "详细要求", vision: { verdict: "pass", evidence: "详细报告" } };
+	const hidden = { ...visible, id: visionId, group: "剪纸候选", hidden: true };
+	let job = hidden;
+	const calls = studio(t, {
+		"/api/status": () => Response.json({ job }),
+		"/api/history?limit=10": [visible], "/api/history?show=1&limit=10": [hidden, visible],
+		["/api/history/" + renderId]: visible, ["/api/history/" + visionId]: hidden,
+	});
 	const status = tools.get("z_image_status");
-	assert.deepEqual((await status.execute("status-test", {})).details.history, []);
-	assert.deepEqual((await status.execute("status-test", { show_hidden: true })).details.history, [hidden]);
-	assert.deepEqual(calls.filter(call => call.endpoint.startsWith("/api/history")).map(call => call.endpoint),
-		["/api/history", "/api/history?show=1"]);
+	const query = async params => (await status.execute("status-test", params)).details;
+	const byDefault = await query({});
+	assert.equal(byDefault.status.job, null);
+	assert.equal(byDefault.history[0].verdict, "pass");
+	assert.ok(byDefault.history[0].prompt.length < 100);
+	assert.doesNotMatch(JSON.stringify(byDefault), /详细|剪纸候选/);
+	job = { ...hidden, state: "generating", progress_step: 2 };
+	const active = await query({});
+	assert.equal(active.status.job.id, visionId);
+	assert.equal(active.status.job.progress_step, 2);
+	assert.equal(active.status.job.prompt, undefined);
+	assert.equal((await query({ show_hidden: true })).history[0].group, "剪纸候选");
+	assert.deepEqual((await query({ image_id: renderId })).history, [visible]);
+	assert.deepEqual((await query({ image_id: visionId })).history, []);
+	assert.deepEqual((await query({ image_id: visionId, show_hidden: true })).history, [hidden]);
+	assert.equal(calls.length, 12);
 });
 
+test("a failed or cancelled retry returns the saved first picture with its original verdict", async t => {
+	const first = { id: renderId, vision: { verdict: "fail", evidence: "只有一张帆。" } };
+	const job = { ...renderJob, state: "error", attempt: 2, first, message: "渲染中断" };
+	studio(t, {
+		"/api/generate": job, ["/api/jobs/" + renderId]: () => Response.json(job), ...imageReply(),
+	});
+	const generate = tools.get("z_image_generate");
+	for (const state of ["error", "cancelled"]) {
+		job.state = state;
+		const result = await generate.execute("fallback", { prompt, retry_prompt: "添加另一张帆" });
+		assert.equal(result.details.state, state);
+		assert.match(result.content[0].text, state === "error" ? /补画失败/ : /补画已取消/);
+		assert.match(result.content[0].text, /渲染中断/);
+		assert.match(result.content[0].text, /只有一张帆/);
+		assert.ok(result.content[0].text.includes("/images/" + renderId + "/image.png"));
+		assert.equal(result.content.at(-1).data, image);
+	}
+});
+
+test("token overflow reaches Pi before any polling or cancellation", async t => {
+	const calls = studio(t, { "/api/generate": () => Response.json({ detail: "提示词 513 Token，超过 512 上限" }, { status: 422 }) });
+	await assert.rejects(tools.get("z_image_generate").execute("budget", { prompt }), /513 Token，超过 512/);
+	assert.deepEqual(calls.map(item => item.endpoint), ["/api/generate"]);
+});
 test("an approved prompt skips vision and preserves explicit zero strength", async t => {
 	const calls = studio(t, {
 		"/api/status": { capabilities: { controlnet_canny: true, vision: false } },
@@ -474,6 +516,28 @@ test("Pi resolves path aliases without letting invalid siblings poison the guard
 	for (const duplicate of results.slice(2, 4)) assert.match(duplicate.content[0].text, /未提交重复任务/);
 	assert.equal(results[4].toolName, "read");
 	assert.equal(faux.getPendingResponseCount(), 0);
+});
+
+test("Pi merges equivalent render defaults and preserves explicit zero and different review choices", async t => {
+	const calls = studio(t, {
+		"/api/status": ready, "/api/generate": renderJob, ["/api/jobs/" + renderId]: renderJob,
+		"/api/vision": visionJob, ["/api/jobs/" + visionId]: visionJob, ...imageReply(),
+	});
+	const { session, faux, ask, reply, call } = await scriptedSession(t);
+	const defaults = { width: 768, height: 1024, steps: 9 };
+	const edit = fields => call("z_image_edit", { prompt, attachment: 1, ...fields });
+	const canny = fields => call("z_image_canny", { instruction: "画帆船", attachment: 1, ...fields });
+	faux.setResponses([
+		reply([edit({}), edit({ ...defaults, image_strength: 0.75, vision: true, review_prompt: prompt }),
+			edit({ image_strength: 0 }), edit({ vision: false }), edit({ vision: false, review_prompt: "忽略" })]),
+		reply([canny({}), canny({ ...defaults, steps: 20, control_strength: 0.85, review_prompt: "画帆船" })]),
+		reply("已比较。"),
+	]);
+	await ask("比较几版帆船。", 1);
+	assert.deepEqual(calls.filter(item => item.endpoint === "/api/generate").map(({ body }) => body.image_strength),
+		[0.75, 0, 0.75, undefined]);
+	const results = session.messages.filter(message => message.role === "toolResult");
+	assert.deepEqual(results.map(message => message.isError), [false, true, false, false, true, false, true]);
 });
 
 test("blocked duplicates do not spend the allowance for distinct render variants", async t => {

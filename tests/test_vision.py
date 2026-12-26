@@ -26,6 +26,7 @@ def source_image():
 class VisionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(server.prompt_budget, 'measure', return_value={'remaining': 500}))
         self.output = self.root / 'output'
         self.enterContext(mock.patch.object(server, 'OUTPUT', self.output))
         self.enterContext(mock.patch.object(server, 'OMLX', self.root))
@@ -41,7 +42,7 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
     async def acquire(self, lock, job):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    async def draw(self, job, folder, lock):
+    async def draw(self, job, folder, lock, *, shared=None):
         self.attempts.append(dict(job))
         if job['mode'] == 'image-to-image':
             self.sources.append((folder / 'source.png').read_bytes())
@@ -57,6 +58,143 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('retry_prompt', job)
         await server.app.state.worker
         return (await self.client.get('/api/jobs/' + job['id'])).json()
+
+    async def assert_saved_batch(self, job):
+        server.app.state.job = None
+        server.app.state.terminal_jobs.clear()
+        restored = await server.job_status(job['id'])
+        for key in ('id', 'state', 'batch_ids', 'result_id', 'batch_index', 'elapsed_seconds'):
+            self.assertEqual(restored.get(key), job.get(key), key)
+        self.assertEqual(server.history_item(job['id'])['state'], 'done')
+
+    async def test_batch_saves_in_order_under_one_lock_and_returns_real_terminal_state(self):
+        client = 'abcd' * 8
+        job = await self.generate(batch={'field': 'steps', 'values': [6, 9, 12]}, client_id=client,
+                                  image_data=source_image(), hidden=True, group='对照')
+        self.assertEqual(job['state'], 'done')
+        self.assertEqual(job['batch_ids'][0], job['id'])
+        self.assertEqual(job['batch_ids'][-1], job['result_id'])
+        self.assertEqual(len(set(job['batch_ids'])), 3)
+        self.assertEqual(len({item['seed'] for item in self.attempts}), 1)
+        self.assertEqual(len(set(self.sources)), 1)
+        self.admit.assert_awaited_once()
+        self.assertEqual(server.history(), [])
+        for number, ident in enumerate(job['batch_ids'], 1):
+            saved = server.history_item(ident)
+            self.assertEqual((saved['batch_index'], saved['batch_id']), (number, job['id']))
+            self.assertEqual(saved['steps'], [6, 9, 12][number - 1])
+            self.assertEqual(saved['group'], '对照')
+            self.assertNotIn('batch_ids', saved)
+            self.assertIn('total', saved['timings'])
+        self.assertFalse(list(self.output.rglob('source.png')))
+        self.assertEqual((await server.cancel_by_client(client))['state'], 'done')
+        self.assertNotIn(client, server.app.state.pending_cancellations)
+        await self.generate()
+        self.assertEqual((await server.cancel_by_client(client))['state'], 'done')
+        await self.assert_saved_batch(job)
+
+    async def test_batch_cancel_keeps_completed_images_and_skips_remaining_steps(self):
+        started = asyncio.Event()
+
+        async def render(job, folder, lock, *, shared):
+            if job['batch_index'] == 2:
+                started.set()
+                await asyncio.Event().wait()
+            await self.draw(job, folder, lock)
+
+        self.render.side_effect = render
+        response = await self.client.post('/api/generate', json={
+            'prompt': 'boat', 'batch': {'field': 'seed', 'values': [0, 1, 2]}})
+        ident = response.json()['id']
+        await asyncio.wait_for(started.wait(), 3)
+        conflict = await self.client.post('/api/history/clear', json={'ids': [ident]})
+        self.assertEqual(conflict.status_code, 409)
+        job = (await self.client.post('/api/cancel/' + ident)).json()
+        self.assertEqual(job['state'], 'cancelled')
+        self.assertEqual(job['batch_ids'], [ident])
+        self.assertNotIn('result_id', job)
+        self.assertEqual(self.render.await_count, 2)
+        self.assertEqual([item['seed'] for item in server.history()], [0])
+        self.assertEqual(len(list(self.output.iterdir())), 1)
+        await self.assert_saved_batch(job)
+
+    async def test_batch_failure_keeps_only_successfully_published_results(self):
+        async def fail_second(job, folder, lock, *, shared):
+            if job['batch_index'] == 2:
+                raise RuntimeError('second image failed')
+            await self.draw(job, folder, lock)
+
+        self.render.side_effect = fail_second
+        with self.assertLogs(level='ERROR'):
+            job = await self.generate(batch={'field': 'image_strength', 'values': [0, 0.5, 1]},
+                                      image_data=source_image())
+        self.assertEqual(job['state'], 'error')
+        self.assertEqual(job['batch_ids'], [job['id']])
+        self.assertNotIn('result_id', job)
+        self.assertGreater(job['elapsed_seconds'], 0)
+        self.assertEqual(self.render.await_count, 2)
+        self.assertEqual([item['image_strength'] for item in server.history()], [0])
+        self.assertEqual(list(self.output.iterdir()), [self.output / job['id']])
+        self.assertIsNone(server.app.state.active_source)
+        await self.assert_saved_batch(job)
+
+    async def test_source_link_failure_does_not_publish_a_nonexistent_second_image(self):
+        link = server.os.link
+
+        def fail_second(source, dest):
+            if dest.parent.name == 'image-2':
+                raise OSError('link failed')
+            link(source, dest)
+
+        with mock.patch.object(server.os, 'link', side_effect=fail_second), self.assertLogs(level='ERROR'):
+            job = await self.generate(image_data=source_image(), batch={'field': 'seed', 'values': [0, 1]})
+        self.assertEqual(job['state'], 'error')
+        self.assertNotIn('result_id', job)
+        self.assertEqual(job['batch_ids'], [job['id']])
+        await self.assert_saved_batch(job)
+
+    async def test_missing_tokenizer_rejects_generation_before_handoff(self):
+        with mock.patch.object(server.prompt_budget, 'measure', side_effect=FileNotFoundError):
+            for endpoint in ('tokens', 'generate'):
+                response = await self.client.post('/api/' + endpoint, json={'prompt': 'boat'})
+                self.assertEqual(response.status_code, 503)
+                self.assertIn('分词器', response.json()['detail'])
+        self.admit.assert_not_called()
+        self.assertIsNone(server.app.state.submission)
+
+    async def test_batch_rejected_before_handoff(self):
+        duplicate = await self.client.post('/api/generate', json={
+            'prompt': 'boat', 'image_data': source_image(), 'steps': 9,
+            'batch': {'field': 'image_strength', 'values': [0.5, 0.55]}})
+        self.assertEqual(duplicate.status_code, 422)
+        self.assertIn('重绘起点', duplicate.text)
+        for field, values in [('steps', [1, 0]), ('seed', [0, False]), ('seed', [2, 2]),
+                              ('lora_scale', [0.5, 1]), ('image_strength', [0, 1]), ('steps', [1, 2.5]),
+                              ('control_strength', [0, 1]), ('seed', [0]), ('seed', list(range(9)))]:
+            response = await self.client.post('/api/generate', json={
+                'prompt': 'boat', 'batch': {'field': field, 'values': values}})
+            self.assertEqual(response.status_code, 422, (field, values))
+        self.admit.assert_not_called()
+
+    async def test_token_budget_checks_effective_prompt_and_retry_before_start(self):
+        def count(weights, text):
+            count = 513 if text.endswith('long') else 512
+            return {'tokens': count, 'limit': 512, 'remaining': 512 - count, 'overflow': '末尾'}
+
+        with mock.patch.object(server.prompt_budget, 'measure', side_effect=count) as measure, \
+                mock.patch.object(server, 'verify_lora'):
+            response = await self.client.post('/api/tokens', json={'prompt': 'boat', 'lora': 'character'})
+            self.assertTrue(response.json()['trigger_added'])
+            effective = measure.call_args.args[1]
+            await self.generate(lora='character')
+            self.assertEqual(measure.call_args.args[1], self.attempts[0]['effective_prompt'])
+            self.assertNotEqual(effective, 'boat')
+            for payload in ({'prompt': 'long'}, {'prompt': 'boat', 'retry_prompt': 'long', 'review_prompt': 'test'}):
+                response = await self.client.post('/api/generate', json=payload)
+                self.assertEqual(response.status_code, 422)
+                self.assertIn('513', response.json()['detail'])
+                self.assertIn('末尾', response.json()['detail'])
+            self.admit.assert_awaited_once()
 
     async def test_native_2k_generation_and_color_review(self):
         for width, height in ((2048, 1152), (1152, 2048), (2048, 2048)):
@@ -159,7 +297,7 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(server.history()), 2)
 
     async def test_failed_retry_preserves_first_picture(self):
-        async def draw_once(job, folder, lock):
+        async def draw_once(job, folder, lock, *, shared=None):
             if job.get('attempt') == 2:
                 raise RuntimeError('failed retry')
             await self.draw(job, folder, lock)
