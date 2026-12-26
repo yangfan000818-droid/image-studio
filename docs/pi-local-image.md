@@ -74,7 +74,7 @@ Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lor
 
 | 目录 | 模板 | 尺寸 | 说明 |
 | --- | --- | --- | --- |
-| `aurora` | [`aurora-dream`](../script/aurora/aurora-dream.json) | 顶层默认 1024 × 1024（1:1 方幅）；基准样张 1536 × 1920 | 极光旧梦 · 厚涂逆光光效，默认 `impasto` 0.8；`style_recipe` 按 `medium`（半写实 2.5D 默认 / 二次元 / 写实摄影）× `light_mood`（冷色逆光、暖金逆光、冷暖对比、冷色高调、极光夜空、暗场高对比、阴天漫射）× `shot`（方幅人像 / 竖幅人像 / 横幅大场景）三轴拼词，默认 `cool-backlight` 走半写实 2.5D 冷色逆光（默认不写极光）；内置冷色逆光、暖金逆光、金色光柱、暗场强轮廓光、冷色冰晶、极光夜空、雪山古风、复古胶片、海边夕阳、暗色珠宝、白绒初雪写实 11 个轻量 `presets`（金色光柱与暗场档为 1280 × 720 横幅，`1536 × 1920` 已实测可用） |
+| `aurora` | [`aurora-dream`](../script/aurora/aurora-dream.json) | 顶层默认 1024 × 1024（1:1 方幅）；基准样张 1536 × 1920 | 极光旧梦 · 厚涂逆光光效，默认 `impasto` 0.8；`style_recipe` 按 `medium`（半写实 2.5D 默认 / 二次元 / 写实摄影）× `light_mood`（冷色逆光、暖金逆光、冷暖对比、冷色高调、极光夜空、暗场高对比、阴天漫射）× `shot`（方幅人像 / 竖幅人像 / 横幅大场景）三轴拼词，默认 `cool-backlight` 走半写实 2.5D 冷色逆光（默认不写极光）；内置冷色逆光、暖金逆光 2 个轻量 `presets`（均默认 1024 × 1024 方幅，`1536 × 1920` 已实测可用） |
 
 模板记录成图时的 `lora`、`lora_scale`、`width`、`height`、`steps`、`prompt` 和 `review_prompt`（可选 `seed`，不选 LoRA 时 `lora`、`lora_scale` 为 `null`），`prompt` 逐字来自该次成图的 `params.json`，成图带 `review_prompt` 时一并照录，否则按画面描述补写。`swap_hints` 写明改哪一段可以换场景、表情、气质和画幅，`lessons` 记录本次调参得到的措辞结论，`verified` 记录已稳定项，`unstable` 记录逐次波动项，二者均可省略。同一目录或不同目录可以放任意多个模板。
 

@@ -235,93 +235,17 @@
         "medium": "semi_real",
         "light_mood": "warm-golden",
         "palette": "amber",
-        "shot": "portrait",
+        "shot": "square",
         "source_image": "20261226-041907-adb48f3a"
-      },
-      "sunbeam-wide": {
-        "name": "清晨金色光柱 · 二次元广角大场景",
-        "medium": "anime",
-        "light_mood": "warm-golden",
-        "palette": "fresh_green",
-        "shot": "wide",
-        "source_image": "20261225-235326-dad050d2"
-      },
-      "dark-rimlight": {
-        "name": "暗场强对比逆光 · 二次元/哥特",
-        "medium": "anime",
-        "light_mood": "dark-contrast",
-        "palette": "red_black",
-        "shot": "wide",
-        "alt_lora": "gothic-lines",
-        "alt_lora_scale": 0.8,
-        "forbid": [
-          "暖金色",
-          "暖琥珀"
-        ]
-      },
-      "frost-crystal": {
-        "name": "冷色冰晶 · 银白高调光（二次元）",
-        "medium": "anime",
-        "light_mood": "frost-highkey",
-        "shot": "portrait",
-        "source_image": "20261226-025731-d55cf1ed"
-      },
-      "aurora-night": {
-        "name": "极光夜空 · 绿紫极光（雪林/雪原）",
-        "medium": "semi_real",
-        "light_mood": "aurora-night",
-        "shot": "portrait",
-        "source_image": "20261226-042639-9c312563"
-      },
-      "snow-palace": {
-        "name": "雪山古风 · 冷雪暖金侧逆光（仙侠/国风）",
-        "medium": "semi_real",
-        "light_mood": "cold-warm-contrast",
-        "shot": "portrait",
-        "source_image": "20261226-042032-35edc169"
-      },
-      "film-pastel": {
-        "name": "复古胶片 · 暖粉金柔光（童话/洛丽塔）",
-        "medium": "semi_real",
-        "flavor": "oil",
-        "light_mood": "warm-golden",
-        "palette": "pastel",
-        "shot": "portrait",
-        "source_image": "20261226-032416-c73377e2"
-      },
-      "sunset-sea": {
-        "name": "海边夕阳 · 暖金逆光（海边/旷野）",
-        "medium": "semi_real",
-        "flavor": "oil",
-        "light_mood": "warm-golden",
-        "palette": "teal_gold",
-        "shot": "portrait",
-        "source_image": "20261226-042820-f23dad68"
-      },
-      "jewel-dark": {
-        "name": "暗色珠宝 · 半写实 CG（冷银蓝 + 暖金高光）",
-        "medium": "semi_real",
-        "flavor": "cg",
-        "light_mood": "dark-contrast",
-        "palette": "silver_gold",
-        "shot": "portrait",
-        "source_image": "20261226-042158-97a9ac72"
-      },
-      "winter-real": {
-        "name": "白绒初雪 · 冷白漫射光（写实雪景人像）",
-        "medium": "photo_real",
-        "light_mood": "overcast-cool",
-        "shot": "portrait",
-        "source_image": "20261226-034515-dc123b46"
       }
     },
-    "assembly_rule": "1) 选 preset（默认 cool-backlight：冷色系，不写极光）或直接指定 medium + light_mood + shot，三轴各取 1 项；有 palette_hints 的光调取 preset.palette，未写时用 default_palette。2) 按中文顺序拼接：[medium 开头：若 shot=wide 且 medium=anime 用 wide_opening，否则用 opening；preset 有 flavor 时改用 flavors[flavor].opening] + [light_mood.opening_tag，overcast-cool 为空则省略] + 「。」+ [新题材主体、动作、服饰材质与环境 + 画内具体光源出处] + 「。」+ [light_mood.lighting]；若该光调有 palette_hints，接「，」+ palette_hints[palette] + 「，丰富光影层次」；再接「，」+ [medium.finish；若 flavor 有 finish 则替换之] + 「，」+ [shot.suffix] + 「。」。3) 不写抽象词「极光旧梦」，不把样张旧道具（沙发、酒杯、气窗、玻璃屋顶、冰晶枪、雪松林、金顶宫殿、海面、雨珠宝石甲胄等）带入新题材，光源载体由新题材环境提供。4) 拼好后检查 forbid：取 medium.forbid + light_mood.forbid + preset.forbid（若有）的并集，正向 prompt 中不得出现其中任何词；二次元、半写实、写实摄影不混写，暖金/冷色逆光/冷高调/极光/暗场/阴天漫射光不混写，写实档不得写厚涂、线稿、逆光、轮廓光、圆形光斑。默认 cool-backlight 与普通冷色系不写极光，也不带暖金色/暖琥珀；极光只在选 aurora-night 或用户明确要极光夜空时出现；warm-backlight、film-pastel、sunset-sea 才是暖色系。5) 各词块已含胶片颗粒、浅景深与光斑（overcast-cool 除外），不重复追加；总长控制在 160–260 汉字（安全低于 512 token）；分辨率以 shot 轴 width/height 为准（默认 square 1024×1024；用户指定画幅时覆盖 preset 的 shot，指定高分辨率时覆盖尺寸，单边 ≤2048、面积 ≤4,194,304；顶层 width/height 同样为默认 1024×1024，基准样张为 1536×1920）；用户指定景别时替换 shot.suffix 的景别词但保留浅景深（wide 除外）。6) review_prompt 用对应 medium.review_clause + light_mood.review_clause + 新题材要点逐项写；photo_real 只写「整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂」，不要判断「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain。"
+    "assembly_rule": "1) 选 preset（默认 cool-backlight：冷色系，不写极光）或直接指定 medium + light_mood + shot，三轴各取 1 项；有 palette_hints 的光调取 preset.palette，未写时用 default_palette。2) 按中文顺序拼接：[medium 开头：若 shot=wide 且 medium=anime 用 wide_opening，否则用 opening；preset 有 flavor 时改用 flavors[flavor].opening] + [light_mood.opening_tag，overcast-cool 为空则省略] + 「。」+ [新题材主体、动作、服饰材质与环境 + 画内具体光源出处] + 「。」+ [light_mood.lighting]；若该光调有 palette_hints，接「，」+ palette_hints[palette] + 「，丰富光影层次」；再接「，」+ [medium.finish；若 flavor 有 finish 则替换之] + 「，」+ [shot.suffix] + 「。」。3) 不写抽象词「极光旧梦」，不把样张旧道具（沙发、酒杯、气窗、玻璃屋顶、冰晶枪、雪松林、金顶宫殿、海面、雨珠宝石甲胄等）带入新题材，光源载体由新题材环境提供。4) 拼好后检查 forbid：取 medium.forbid + light_mood.forbid + preset.forbid（若有）的并集，正向 prompt 中不得出现其中任何词；二次元、半写实、写实摄影不混写，暖金/冷色逆光/冷高调/极光/暗场/阴天漫射光不混写，写实档不得写厚涂、线稿、逆光、轮廓光、圆形光斑。默认 cool-backlight 与普通冷色系不写极光，也不带暖金色/暖琥珀；极光只在 light_mood 选 aurora-night 或用户明确要极光夜空时出现；只有 warm-backlight 是暖色系。5) 各词块已含胶片颗粒、浅景深与光斑（overcast-cool 除外），不重复追加；总长控制在 160–260 汉字（安全低于 512 token）；分辨率以 shot 轴 width/height 为准（默认 square 1024×1024；用户指定画幅时覆盖 preset 的 shot，指定高分辨率时覆盖尺寸，单边 ≤2048、面积 ≤4,194,304；顶层 width/height 同样为默认 1024×1024，基准样张为 1536×1920）；用户指定景别时替换 shot.suffix 的景别词但保留浅景深（wide 除外）。6) review_prompt 用对应 medium.review_clause + light_mood.review_clause + 新题材要点逐项写；photo_real 只写「整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂」，不要判断「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain。"
   },
   "swap_hints": {
     "换任意题材（默认用法）": "读取 preset（默认 cool-backlight：半写实 2.5D + 冷色电影感逆光 + 银白冰蓝 + 1:1 方幅，无极光），按 style_recipe.assembly_rule 拼接：固定词块只取对应 medium/light_mood/shot 轴，整段替换新题材的人物、动作、服饰材质、环境与画内具体光源出处，并按新题材与 review_clause 重写 review_prompt；不要把样张旧道具带入新画面。",
-    "换光效风味": "按题材选 preset：cool-backlight（默认，半写实冷色逆光，银白冰蓝，无极光）/ warm-backlight（暖色可选，半写实暖金）/ film-pastel（半写实复古油画粉金）/ sunset-sea（半写实海边夕阳青蓝）/ snow-palace（半写实冷雪暖金侧逆光）/ aurora-night（半写实绿紫极光，仅在明确要极光夜空时用）/ jewel-dark（半写实 CG 暗底冷银蓝+暖金高光）/ winter-real（写实摄影阴天漫射雪景）/ sunbeam-wide（二次元广角绿金）/ frost-crystal（二次元冷白高调冰晶）/ dark-rimlight（二次元暗场红白哥特，gothic-lines）。也可直接混搭三轴。换档只换轴，不要把暖金/冷色逆光/冷高调/极光/暗场/写实词混写；默认冷色档和 frost-crystal 不写极光，只有 aurora-night 或用户明确要极光时才写极光；dark-rimlight 不留暖金色；aurora-night 去暖金；snow-palace 保留冷蓝+暖金对比、不写明亮通透；winter-real 用写实摄影与阴天漫射光，不写厚涂、线稿、逆光与圆形光斑。",
+    "换光效风味": "按题材选 preset：cool-backlight（默认，半写实冷色逆光，银白冰蓝，无极光）/ warm-backlight（暖色可选，半写实暖金）。也可直接混搭三轴（medium / light_mood / shot），换档只换轴，不要把暖金与冷色逆光、写实与非写实词混写；默认冷色档不写极光，只有 light_mood=aurora-night 或用户明确要极光时才写极光；暖金逆光用 warm-golden，palette 按题材选 amber / pastel / teal_gold / fresh_green，不要把冷色词带进来；两个 preset 均默认 1:1 方幅（1024×1024）。",
     "换画幅": "用 shot 轴 square（默认 1024×1024，浅景深半身）、portrait（1024×1280，浅景深半身）或 wide（1280×720，广角大场景、不写浅景深）；需要更高分辨率时按比例放大并保持 16 的整数倍（竖幅 1536×1920 已实测可用，耗时约 250 秒），单边不超过 2048、面积不超过 4,194,304 像素，并同步改景别或画幅词。",
-    "换 LoRA 变体": "在 style_recipe.lora_options 中按线稿干净度或哥特繁复度切换，单次只能选 1 项；preset 写了 alt_lora 时覆盖默认（dark-rimlight 为 gothic-lines 0.8），其余默认 impasto 0.8。",
+    "换 LoRA 变体": "在 style_recipe.lora_options 中按线稿干净度或哥特繁复度切换，单次只能选 1 项；当前两个 preset 均默认 impasto 0.8。",
     "微调基准样张": "仅要基于当前默认样张微调时：只改主体或环境光源出处那一段（月夜玻璃花房、银白长发少女、星象仪与桌上物件），其余按 style_recipe 拼出的词块保留；基准样张原文见顶层 prompt。"
   },
   "lessons": [
@@ -333,10 +257,10 @@
     "出片重心放在光线与镜头：逆光轮廓光 + 柔和光晕 + 细小光尘 + 圆形光斑 + 浅景深/胶片颗粒；写实摄影阴天漫射档除外。",
     "画内必须有明确光源出处（气窗、玻璃花房、破玻璃屋顶、雪峰金顶、海面落日、雨夜空灯），词块只写光效，光源载体由新题材环境提供。",
     "暖金逆光用 warm-golden，palette 按题材选 amber / pastel / teal_gold / fresh_green；不要把冷色词带进来。",
-    "snow-palace 用 cold-warm-contrast：opening tag 是「冷暖对比电影感侧逆光」，保留冷蓝环境与暖金低角度侧逆光对比，不写明亮通透/高调光；载体写清金顶宫殿、毛领大氅与红绳木牌。",
+    "cold-warm-contrast：opening tag 是「冷暖对比电影感侧逆光」，保留冷蓝环境与暖金低角度侧逆光对比，不写明亮通透/高调光；载体写清金顶宫殿、毛领大氅与红绳木牌。",
     "极光夜空仅在明确要极光时用 aurora-night：深蓝夜空翠绿紫粉极光 + 星光 + 雪地或水面冷色反光，去暖金色/暖琥珀/明亮通透。",
-    "暗色珠宝用 jewel-dark（semi_real + flavor=cg + dark-contrast + silver_gold）：冷银白轮廓光 + 暖金高光点缀宝石与金属切面 + 深暗冷银蓝，载体写雨夜冷白灯点、雨珠与宝石甲胄；哥特暗场用 dark-rimlight（red_black，红白轮廓光，不留暖金色）。",
-    "winter-real 用 photo_real + overcast-cool：写实摄影、真实皮肤质感、阴天漫射光、雪面反光、冷白浅灰蓝；不写二次元、厚涂、线稿、逆光、轮廓光与圆形光斑。",
+    "暗色珠宝用 semi_real + flavor=cg + dark-contrast + silver_gold：冷银白轮廓光 + 暖金高光点缀宝石与金属切面 + 深暗冷银蓝，载体写雨夜冷白灯点、雨珠与宝石甲胄；哥特暗场用 dark-contrast + palette=red_black（红白轮廓光，不留暖金色）。",
+    "写实雪景用 photo_real + overcast-cool：写实摄影、真实皮肤质感、阴天漫射光、雪面反光、冷白浅灰蓝；不写二次元、厚涂、线稿、逆光、轮廓光与圆形光斑。",
     "写实档复核写「整体为写实质感人像（真实皮肤、自然光、轻微胶片颗粒），而不是动漫线稿或厚涂」即可，不要问「是否为真实照片」，否则视觉模型会因 AI 痕迹判 uncertain。",
     "冷色冰晶用 frost-highkey：银白/冰蓝/淡紫 + 明亮通透的高调光 + 折射细碎高光/圆形光斑，去暖金色/暖琥珀。",
     "大场景不用 LoRA 会变成明快玩具感；impasto 0.8 最接近手绘电影背景；gothic-lines 0.8 黑金装饰最繁复；anime 0.8 线稿更干净但厚涂光晕减弱。",
