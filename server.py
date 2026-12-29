@@ -54,6 +54,10 @@ MAX_SOURCE_PIXELS = 16_777_216
 MAX_JPEG_PIXELS = 2 * MAX_SOURCE_PIXELS
 MAX_REQUEST_BYTES = 18 * 1024 * 1024
 MODEL_WAIT_SECONDS = 360
+OMLX_START_WAIT_SECONDS = 20
+OMLX_SERVER_ARGS_PATTERN = re.compile(
+    r'(?:^|\s)(?:(?:\S*/)?omlx_handoff\.py|-m\s+omlx(?:\.[a-zA-Z0-9_]+)?|\S*/omlx/(?:cli|server)\.py)(?:\s|$)'
+)
 HANDOFF_TTL = 10
 TTL_WRITE_TIMEOUT = 5
 RENDER_STALL_TIMEOUT = 600
@@ -482,13 +486,23 @@ def build_render_args(job, folder, cli, weights, lora_path=None, lora_scale=None
 
 
 def omlx_client(timeout):
-    config = json.loads((OMLX / 'settings.json').read_text())
-    headers = {'Authorization': 'Bearer ' + config['auth']['api_key']}
+    headers = {}
+    try:
+        config = json.loads((OMLX / 'settings.json').read_text())
+    except FileNotFoundError:
+        config = None
+    if config is not None:
+        headers['Authorization'] = 'Bearer ' + config['auth']['api_key']
     return httpx.AsyncClient(base_url='http://127.0.0.1:8000', headers=headers,
                              trust_env=False, timeout=timeout)
 
 
 def render_lock_file(name='render.lock'):
+    if OMLX.is_symlink():
+        raise OSError('Model lock directory is a symlink')
+    OMLX.mkdir(mode=0o700, exist_ok=True)
+    if OMLX.is_symlink() or not OMLX.is_dir():
+        raise OSError('Model lock directory is invalid')
     path = OMLX / name
     descriptor = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
@@ -529,6 +543,61 @@ async def guarded_pool_status(client):
     return pool
 
 
+async def splash_process_absent():
+    native = await asyncio.to_thread(subprocess.run, ['/usr/bin/pgrep', '-x', 'splash'],
+                                     stdout=subprocess.DEVNULL, timeout=2)
+    if native.returncode not in (0, 1):
+        raise RuntimeError('Cannot verify Splash process exit')
+    return native.returncode == 1
+
+
+def _list_ps(field):
+    result = subprocess.run(
+        ['/bin/ps', '-ww', '-axo', f'pid=,{field}='],
+        capture_output=True, text=True, timeout=2,
+    )
+    if result.returncode != 0:
+        raise RuntimeError('Cannot verify oMLX process exit')
+    entries = {}
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            entries[int(parts[0])] = parts[1]
+    return entries
+
+
+def _is_omlx_server_command(comm, args):
+    name = Path(comm).name
+    if 'oMLX.app/Contents/Resources/Python/' in comm:
+        return True
+    if name in ('omlx', 'omlx-cli'):
+        return True
+    if re.fullmatch(r'python(?:\d+(?:\.\d+)*)?', name, re.I):
+        tail = args[len(comm):] if args.startswith(comm) else args
+        if OMLX_SERVER_ARGS_PATTERN.search(tail):
+            return True
+    return False
+
+
+async def omlx_server_process_absent():
+    def check():
+        comms = _list_ps('comm')
+        args_map = _list_ps('args')
+        self_pid = os.getpid()
+        for pid in set(comms) | set(args_map):
+            if pid == self_pid:
+                continue
+            args = args_map.get(pid, '')
+            comm = comms.get(pid) or (args.split(None, 1)[0] if args else '')
+            if _is_omlx_server_command(comm, args):
+                return False
+        return True
+    return await asyncio.to_thread(check)
+
+
 async def guarded_pool_empty(client, status):
     # The reader lock belongs to the Splash server. Its native child may
     # briefly outlive the server after a crash, so check that process too.
@@ -546,11 +615,7 @@ async def guarded_pool_empty(client, status):
         return False
     if any(type(pool[key]) is not int or pool[key] != 0 for key in ('loaded_count', 'current_model_memory')):
         raise RuntimeError('Inconsistent oMLX pool memory')
-    native = await asyncio.to_thread(subprocess.run, ['/usr/bin/pgrep', '-x', 'splash'],
-                                     stdout=subprocess.DEVNULL, timeout=2)
-    if native.returncode not in (0, 1):
-        raise RuntimeError('Cannot verify Splash process exit')
-    return native.returncode == 1
+    return await splash_process_absent()
 
 
 async def model_settings(client, model_id):
@@ -654,10 +719,67 @@ async def handoff_client(job=None):
             yield client
 
 
+async def try_standalone_render_lock(client, lock):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return 'busy'
+    try:
+        try:
+            await guarded_pool_status(client)
+        except httpx.ConnectError:
+            pass
+        else:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return 'online'
+        if not await splash_process_absent():
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return 'busy'
+        if not await omlx_server_process_absent():
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            return 'omlx_process'
+    except BaseException:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        raise
+    return 'locked'
+
+
 async def acquire_render_lock(lock, job):
     async with asyncio.timeout(MODEL_WAIT_SECONDS), handoff_client(job) as client:
+        omlx_process_since = None
+        try:
+            while True:
+                try:
+                    await guarded_pool_status(client)
+                    break
+                except httpx.ConnectError:
+                    state = await try_standalone_render_lock(client, lock)
+                    if state == 'locked':
+                        if (OMLX / 'render-ttl.json').exists():
+                            logging.warning('Local oMLX is offline; keeping pending render-ttl.json for later recovery')
+                        logging.info('Local oMLX is not running; acquired standalone render lock')
+                        return
+                    if state == 'online':
+                        break
+                    if state == 'omlx_process':
+                        now = time.monotonic()
+                        if omlx_process_since is None:
+                            omlx_process_since = now
+                        elif now - omlx_process_since >= OMLX_START_WAIT_SECONDS:
+                            raise HandoffConfigError(
+                                '检测到本机 oMLX 进程正在运行，但无法连接 127.0.0.1:8000，请检查 oMLX 服务状态与交接配置。')
+                    else:
+                        omlx_process_since = None
+                    job['state'] = 'waiting_model'
+                    await asyncio.sleep(0.5)
+        except AdmissionUnavailable:
+            if (OMLX / 'render-ttl.json').exists():
+                try:
+                    await finish_ttl_change(restore_idle_ttl(client))
+                except Exception:
+                    logging.warning('Could not restore pending oMLX idle timeout while admission is inactive')
+            raise
         await finish_ttl_change(restore_idle_ttl(client))
-        await guarded_pool_status(client)
         requested = False
         write_uncertain = False
         failures = 0
@@ -1430,6 +1552,8 @@ async def lifespan(app):
                 await finish_ttl_change(restore_idle_ttl(client))
         except BlockingIOError:
             logging.info('Another server owns the active oMLX handoff')
+        except httpx.ConnectError:
+            logging.info('Local oMLX is not running; will retry restoring idle timeout when oMLX starts')
         except Exception:
             logging.exception('Will retry restoring the oMLX idle timeout before generation')
     app.state.worker = None

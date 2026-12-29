@@ -60,6 +60,12 @@ async def main():
             status = await server.omlx_status(client)
             server.check_splash_config(status['default_model'])
         print('oMLX 交接协议与启动器就绪')
+    except server.httpx.ConnectError:
+        if await server.splash_process_absent() and await server.omlx_server_process_absent():
+            print('本机 oMLX 未运行（将使用独立生图锁，无需本地 LLM 交接）')
+        else:
+            print('检测到本机 oMLX 或 Splash 进程，但 127.0.0.1:8000 无法连接，请检查 oMLX 配置')
+            ready = False
     except Exception as exc:
         print(f'请检查本机 oMLX 服务与交接配置（{type(exc).__name__}）')
         ready = False

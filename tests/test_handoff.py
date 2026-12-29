@@ -1,4 +1,5 @@
 import asyncio
+import fcntl
 import json
 import signal
 import tempfile
@@ -434,6 +435,236 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(httpx.ConnectError):
                 await server.acquire_render_lock(None, job)
         self.assertEqual(client.get.await_count, 1)
+
+    async def test_acquire_render_lock_standalone_when_omlx_is_stopped(self):
+        client = mock.Mock()
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        missing_omlx = self.root / 'missing-omlx'
+        with mock.patch.object(server, 'OMLX', missing_omlx), \
+                self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=httpx.ConnectError('offline'))), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(return_value=True)), \
+                mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=True)):
+            with server.render_lock_file() as lock:
+                await server.acquire_render_lock(lock, job)
+                self.assertEqual(job['state'], 'queued')
+                with server.render_lock_file() as probe:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        symlink_omlx = self.root / 'symlink-omlx'
+        symlink_omlx.symlink_to(self.omlx)
+        with mock.patch.object(server, 'OMLX', symlink_omlx):
+            with self.assertRaisesRegex(OSError, 'symlink'):
+                server.render_lock_file()
+
+    async def test_standalone_keeps_pending_ttl_journal_when_omlx_offline(self):
+        pending = self.omlx / 'render-ttl.json'
+        payload = json.dumps({'model': MODEL_ID, 'ttl_seconds': 300})
+        pending.write_text(payload)
+        client = mock.Mock()
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=httpx.ConnectError('offline'))), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(return_value=True)), \
+                mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=True)):
+            with server.render_lock_file() as lock:
+                await server.acquire_render_lock(lock, job)
+                with server.render_lock_file() as probe:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        self.assertTrue(pending.exists())
+        self.assertEqual(pending.read_text(), payload)
+
+    async def test_standalone_rejects_unguarded_or_timed_out_omlx(self):
+        pending = self.omlx / 'render-ttl.json'
+        pending.write_text(json.dumps({'model': MODEL_ID, 'ttl_seconds': 300}))
+        client = mock.Mock()
+        client.get = mock.AsyncMock(return_value=settings_response({'ttl_seconds': 300}))
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=server.AdmissionUnavailable('inactive'))):
+            with server.render_lock_file() as lock:
+                with self.assertRaises(server.AdmissionUnavailable):
+                    await server.acquire_render_lock(lock, job)
+        self.assertFalse(pending.exists())
+
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status', mock.AsyncMock(side_effect=[
+                    httpx.ConnectError('offline'),
+                    server.AdmissionUnavailable('inactive'),
+                ])):
+            with server.render_lock_file() as lock:
+                with self.assertRaises(server.AdmissionUnavailable):
+                    await server.acquire_render_lock(lock, job)
+                with server.render_lock_file() as probe:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=httpx.ConnectTimeout('timeout'))), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock()) as splash_check:
+            with server.render_lock_file() as lock:
+                with self.assertRaises(httpx.ConnectTimeout):
+                    await server.acquire_render_lock(lock, job)
+        splash_check.assert_not_awaited()
+
+    async def test_standalone_waits_for_busy_lock_and_lingering_splash(self):
+        client = mock.Mock()
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        with server.render_lock_file() as holder:
+            fcntl.flock(holder, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            sleeps = 0
+
+            async def release_holder(delay):
+                nonlocal sleeps
+                sleeps += 1
+                self.assertEqual(job['state'], 'waiting_model')
+                fcntl.flock(holder, fcntl.LOCK_UN)
+
+            with self.fake_handoff_client(client), \
+                    mock.patch.object(server, 'guarded_pool_status',
+                                      mock.AsyncMock(side_effect=httpx.ConnectError('offline'))), \
+                    mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(return_value=True)), \
+                    mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=True)), \
+                    mock.patch.object(server.asyncio, 'sleep', side_effect=release_holder):
+                with server.render_lock_file() as lock:
+                    await server.acquire_render_lock(lock, job)
+                    with server.render_lock_file() as probe:
+                        with self.assertRaises(BlockingIOError):
+                            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            self.assertEqual(sleeps, 1)
+
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        splash_states = [False, True]
+        sleep = mock.AsyncMock()
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=httpx.ConnectError('offline'))), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(side_effect=splash_states)), \
+                mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=True)), \
+                mock.patch.object(server.asyncio, 'sleep', sleep):
+            with server.render_lock_file() as lock:
+                await server.acquire_render_lock(lock, job)
+                self.assertEqual(job['state'], 'waiting_model')
+                with server.render_lock_file() as probe:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        sleep.assert_awaited_once_with(0.5)
+
+    async def test_standalone_waits_for_booting_omlx_and_switches_to_guarded_handoff(self):
+        client = mock.Mock()
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status', mock.AsyncMock(side_effect=[
+                    httpx.ConnectError('booting'),
+                    httpx.ConnectError('booting'),
+                    {'render_admission': server.PROTOCOL},
+                ])), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(return_value=True)), \
+                mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=False)), \
+                mock.patch.object(server, 'omlx_status', mock.AsyncMock(return_value=self.omlx_status_payload())), \
+                mock.patch.object(server, 'try_render_lock', mock.AsyncMock(return_value=True)) as try_lock, \
+                mock.patch.object(server.asyncio, 'sleep', mock.AsyncMock()) as sleep:
+            with server.render_lock_file() as lock:
+                await server.acquire_render_lock(lock, job)
+                with server.render_lock_file() as probe:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+        try_lock.assert_awaited_once()
+        sleep.assert_awaited_once_with(0.5)
+
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status', mock.AsyncMock(side_effect=[
+                    httpx.ConnectError('race'),
+                    {'render_admission': server.PROTOCOL},
+                ])), \
+                mock.patch.object(server, 'omlx_status', mock.AsyncMock(return_value=self.omlx_status_payload())), \
+                mock.patch.object(server, 'try_render_lock', mock.AsyncMock(return_value=True)) as try_lock:
+            with server.render_lock_file() as lock:
+                await server.acquire_render_lock(lock, job)
+                with server.render_lock_file() as probe:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+        try_lock.assert_awaited_once()
+
+    async def test_standalone_fails_when_omlx_process_running_without_port_8000(self):
+        client = mock.Mock()
+        clock = SimpleNamespace(now=0.0)
+        message = '检测到本机 oMLX 进程正在运行，但无法连接 127.0.0.1:8000，请检查 oMLX 服务状态与交接配置。'
+
+        async def advance(delay):
+            clock.now += server.OMLX_START_WAIT_SECONDS
+
+        job = {'id': server.new_job_id(), 'state': 'queued'}
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=httpx.ConnectError('unreachable'))), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(return_value=True)), \
+                mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=False)), \
+                mock.patch.object(server, 'time', SimpleNamespace(monotonic=lambda: clock.now)), \
+                mock.patch.object(server.asyncio, 'sleep', side_effect=advance):
+            with server.render_lock_file() as lock:
+                with self.assertRaises(server.HandoffConfigError) as caught:
+                    await server.acquire_render_lock(lock, job)
+                with server.render_lock_file() as probe:
+                    fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(probe, fcntl.LOCK_UN)
+        self.assertEqual(str(caught.exception), message)
+
+        clock.now = 0.0
+        job = {'id': server.new_job_id(), 'model': 'z-image-turbo', 'prompt': 'test',
+               'width': 512, 'height': 512, 'steps': 9, 'seed': 1}
+        with self.fake_handoff_client(client), \
+                mock.patch.object(server, 'guarded_pool_status',
+                                  mock.AsyncMock(side_effect=httpx.ConnectError('unreachable'))), \
+                mock.patch.object(server, 'splash_process_absent', mock.AsyncMock(return_value=True)), \
+                mock.patch.object(server, 'omlx_server_process_absent', mock.AsyncMock(return_value=False)), \
+                mock.patch.object(server, 'time', SimpleNamespace(monotonic=lambda: clock.now)), \
+                mock.patch.object(server.asyncio, 'sleep', side_effect=advance):
+            await server.generate(job)
+        self.assertEqual(job['state'], 'error')
+        self.assertEqual(job['message'], message)
+
+    def test_is_omlx_server_command_matches_servers_without_false_positives(self):
+        positives = [
+            ('/Users/yfan/Applications/oMLX.app/Contents/Resources/Python/cpython-3.11/bin/python3.11',
+             '/Users/yfan/Applications/oMLX.app/Contents/Resources/Python/cpython-3.11/bin/python3.11 /Users/yfan/.omlx/bin/z-image/omlx_handoff.py'),
+            ('/opt/homebrew/bin/python3',
+             '/opt/homebrew/bin/python3 /Users/yfan/.omlx/bin/z-image/omlx_handoff.py --host 127.0.0.1'),
+            ('python3.11', 'python3.11 -m omlx.cli serve'),
+            ('/usr/bin/python', '/usr/bin/python -m omlx.server'),
+            ('/Users/yfan/.omlx/bin/omlx', '/Users/yfan/.omlx/bin/omlx serve'),
+            ('/Users/yfan/Applications/oMLX.app/Contents/MacOS/omlx-cli',
+             '/Users/yfan/Applications/oMLX.app/Contents/MacOS/omlx-cli serve'),
+        ]
+        negatives = [
+            ('/Users/yfan/Applications/oMLX.app/Contents/MacOS/oMLX',
+             '/Users/yfan/Applications/oMLX.app/Contents/MacOS/oMLX'),
+            ('/usr/bin/grep', 'grep omlx_handoff.py'),
+            ('/Users/yfan/mywork/z-image/.venv/bin/python',
+             '/Users/yfan/mywork/z-image/.venv/bin/python -B /Users/yfan/mywork/z-image/server.py'),
+            ('/Users/yfan/mywork/z-image/.venv/bin/python3.12',
+             '/Users/yfan/mywork/z-image/.venv/bin/python3.12 -m unittest tests/test_handoff.py'),
+            ('/usr/bin/vim', 'vim omlx_handoff.py'),
+        ]
+        for comm, args in positives:
+            with self.subTest(expected=True, comm=comm, args=args):
+                self.assertTrue(server._is_omlx_server_command(comm, args))
+        for comm, args in negatives:
+            with self.subTest(expected=False, comm=comm, args=args):
+                self.assertFalse(server._is_omlx_server_command(comm, args))
+
+    async def test_omlx_client_handles_missing_settings_json(self):
+        async with server.omlx_client(3) as client:
+            self.assertNotIn('Authorization', client.headers)
+        (self.omlx / 'settings.json').write_text(json.dumps({'auth': {'api_key': 'secret-key'}}))
+        async with server.omlx_client(3) as client:
+            self.assertEqual(client.headers.get('Authorization'), 'Bearer secret-key')
 
 
 class ProcessCleanupTests(unittest.IsolatedAsyncioTestCase):
