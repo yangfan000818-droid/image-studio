@@ -4,3 +4,4 @@ models/
 studio.log
 __pycache__/
 *.py[cod]
+.tmp/
