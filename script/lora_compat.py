@@ -96,15 +96,20 @@ def normalize_safetensors_snapshot(path: Path) -> bool:
     return True
 
 
-def unmatched_mflux_keys(path: Path, *, normalized: bool = True) -> list[str]:
+def unmatched_mflux_keys(path: Path, *, model='z-image-turbo', normalized: bool = True) -> list[str]:
     loaded = read_safetensors_header(path)
     if loaded is None:
         raise ValueError('Not a safetensors file')
     header, _ = loaded
     from mflux.models.common.lora.mapping.lora_loader import LoRALoader
-    from mflux.models.z_image.weights.z_image_lora_mapping import ZImageLoRAMapping
-
-    pattern_mappings = LoRALoader._build_pattern_mappings(ZImageLoRAMapping.get_mapping())
+    if model == 'krea-2':
+        from mflux.models.krea2.weights.krea2_lora_mapping import Krea2LoRAMapping
+        targets = Krea2LoRAMapping.get_mapping()
+        normalized = False
+    else:
+        from mflux.models.z_image.weights.z_image_lora_mapping import ZImageLoRAMapping
+        targets = ZImageLoRAMapping.get_mapping()
+    pattern_mappings = LoRALoader._build_pattern_mappings(targets)
     unmatched = []
     for key in header:
         if key == '__metadata__':

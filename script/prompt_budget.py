@@ -6,17 +6,33 @@ from jinja2.sandbox import ImmutableSandboxedEnvironment
 from tokenizers import Tokenizer
 
 LIMIT = 512
+# mflux 0.25.0 Krea2WeightDefinition uses a fixed template instead of chat_template.jinja.
+KREA_TEMPLATE = (
+    '<|im_start|>system\nDescribe the image by detailing the color, shape, size, texture, quantity, text, '
+    'spatial relationships of the objects and background:<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n'
+    '<|im_start|>assistant\n'
+)
 _load_lock = Lock()
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def _load(token_file, template_file, signature):
     tokenizer = Tokenizer.from_file(str(token_file))
     tokenizer.no_truncation()
     tokenizer.no_padding()
+    if template_file is None:
+        return tokenizer, None
     template = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True).from_string(
         template_file.read_text(encoding='utf-8'))
     return tokenizer, template
+
+
+def measure_krea(model, prompt):
+    tokens = model / 'tokenizer' / 'tokenizer.json'
+    info = tokens.stat()
+    with _load_lock:
+        tokenizer, _ = _load(tokens, None, (info.st_ino, info.st_mtime_ns, info.st_size))
+    return _usage(tokenizer, KREA_TEMPLATE.format(prompt), prompt, 1024)
 
 
 def measure(model, prompt):
@@ -29,13 +45,17 @@ def measure(model, prompt):
         tokenizer, chat = _load(tokens, template, signature)
     formatted = chat.render(messages=[{'role': 'user', 'content': prompt}],
                             add_generation_prompt=True, enable_thinking=True)
+    return _usage(tokenizer, formatted, prompt, LIMIT)
+
+
+def _usage(tokenizer, formatted, prompt, limit):
     encoded = tokenizer.encode(formatted)
     count = len(encoded.ids)
-    result = {'tokens': count, 'limit': LIMIT, 'remaining': LIMIT - count}
-    if count > LIMIT:
+    result = {'tokens': count, 'limit': limit, 'remaining': limit - count}
+    if count > limit:
         # Reserve the suffix of the chat template as well as the user prefix.
         end = formatted.index(prompt) + len(prompt)
         suffix = sum(start >= end for start, _ in encoded.offsets)
-        offset = encoded.offsets[max(0, LIMIT - suffix)][0] - formatted.index(prompt)
+        offset = encoded.offsets[max(0, limit - suffix)][0] - formatted.index(prompt)
         result['overflow'] = prompt[max(0, offset):][:64]
     return result

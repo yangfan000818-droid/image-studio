@@ -9,6 +9,7 @@ const BASE_URL = "http://127.0.0.1:7860";
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 24 * 1024 * 1024;
 const DEFAULT_IMAGE_STRENGTH = 0.75;
+const DEFAULT_LORA = "auroral-nostalgia";
 const HISTORY_LIMIT = 10;
 const STATUS_TIMEOUT_MS = 10_000;
 const SUBMIT_TIMEOUT_MS = 30_000;
@@ -391,18 +392,22 @@ function generationTool(name: string, label: string, edit: boolean) {
 		name,
 		label,
 		description: edit
-			? "本地普通图生图。明确要求保留原貌或原图细节、指定普通图生图、原图保留度或 LoRA 时使用。用项目路径 image_path、历史 image_id 或当前图片附件 attachment。image_strength 是原图保留度，越高越接近原图。"
-			: "使用 7860 上的本地 Z-Image-Turbo 根据提示词生成图片。可选 lora 指定画面风格，先用 z_image_status 查看可用 ID。",
+			? "本地普通图生图，默认 Krea 2 Turbo + 极光旧梦。用项目路径 image_path、历史 image_id 或当前图片附件 attachment。image_strength 是原图保留度，越高越接近原图。"
+			: "本地文生图，默认 Krea 2 Turbo + 极光旧梦。可用 z_image_status 查看其他底模和风格 ID。",
 		promptGuidelines: [
-			...(edit ? ["有参考图且明确要保留原貌、原图细节或只改局部时，优先普通图生图；没有定稿先用 z_image_vision 反推目标画面，再把提示词和同一张原图交给 z_image_edit。未要求保留细节时默认 z_image_canny。用户指定模式优先；指定原图保留度或 LoRA 且未另指定模式时用 z_image_edit。"] : []),
+			"省略 model 和 lora 默认使用 Krea 2 + 极光旧梦。点名极光旧梦时传 model=krea-2 和 lora=auroral-nostalgia。要求原始模型时只传底模 ID，默认用 model=krea-2。",
+			...(edit ? ["参考图默认用 z_image_edit。没有定稿先用 z_image_vision 反推目标画面，再把提示词和同一张原图交给 z_image_edit。用户指定模式优先。明确选择 Z-Image 且只参考轮廓、姿势或构图时可用 z_image_canny。"] : []),
 			`${name} 出图前读取项目技能 z-image。只写提示词时直接交付文本。用 review_prompt 提炼用户原始验收要求。仅在用户允许且开启视觉复核时传不同的 retry_prompt。需要风格时用 z_image_status 查 lora。依据视觉报告交付，无法确认要说明。`,
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
+			model: Type.Optional(Type.Union([Type.Literal("z-image-turbo"), Type.Literal("krea-2")], {
+				description: "省略底模和风格时默认 Krea 2 + 极光旧梦。只传底模 ID 可关闭 LoRA。",
+			})),
 			prompt: Type.String({ minLength: 1, maxLength: 3000 }),
 			lora: Type.Optional(Type.String({
 				minLength: 1, maxLength: 64,
-				description: "传入 z_image_status 返回的 status.loras 中可用的画面风格 ID。",
+				description: "传入 status.loras 里与底模 model 匹配且可用的风格 ID。",
 			})),
 			lora_scale: Type.Optional(Type.Number({
 				exclusiveMinimum: 0, maximum: 1.5,
@@ -450,7 +455,7 @@ function generationTool(name: string, label: string, edit: boolean) {
 				throw new Error("文生图不接受参考图");
 			}
 			const settings: JsonObject = {
-				prompt: params.prompt, width: params.width, height: params.height,
+				model: params.model, prompt: params.prompt, width: params.width, height: params.height,
 				steps: params.steps, seed: params.seed, image_data: data ?? null,
 				group, hidden: params.hidden,
 				review_prompt: params.vision === false ? undefined : reviewPrompt ?? params.prompt,
@@ -472,9 +477,9 @@ function cannyTool() {
 		name: "z_image_canny",
 		label: "Image Studio Canny 参考图生图",
 		description: "用参考图的 Canny 边缘保留轮廓并重新生图。附件 attachment、项目内 image_path 或历史 image_id 三选一。不传 prompt 时，先用本地 Qwen3-VL 看同一张图并按可选的 instruction 写提示词；已有完整提示词时传 prompt 跳过反推。",
-		promptSnippet: "参考图改绘默认走 Qwen3-VL 反推加 Canny；明确要求保留原貌或原图细节时优先普通图生图。",
+		promptSnippet: "参考图默认用 Krea 2 + 极光旧梦普通图生图。Canny 控轮廓仅支持 Z-Image。",
 		promptGuidelines: [
-			"先读取 z-image 技能。只看图、只反推或先确认提示词时用 z_image_vision，不生成。出图时用户指定模式优先。未指定模式的参考图改绘：明确要保留原貌、细节或指定部位不变时，先反推再用 z_image_edit；指定原图保留度或 LoRA 也用普通图生图。只把姿势、轮廓、构图作参考而未要求原图具体内容不变时，默认 z_image_canny。",
+			"先读取 z-image 技能。只看图、只反推或先确认提示词时用 z_image_vision。出图时用户指定模式优先，默认用 z_image_edit。明确选用 Z-Image 且未要求保留原图细节、指定原图保留度或 LoRA 时，默认用 z_image_canny。",
 			"调用 z_image_canny 时默认不传 prompt，让 Qwen3-VL 反推；将用户要改动或保留的内容写进 instruction。已有完整定稿时传 prompt，不同时传 instruction。Canny 不使用原图保留度或 LoRA；不可用或有参数冲突时说明原因，不擅自换模式。",
 		],
 		executionMode: "sequential",
@@ -526,7 +531,7 @@ function cannyTool() {
 				}
 			}
 			const finished = await runJob("generate", {
-				prompt, image_data, control: "canny", control_strength: params.control_strength,
+				prompt, image_data, model: "z-image-turbo", control: "canny", control_strength: params.control_strength,
 				width: params.width, height: params.height, steps: params.steps, seed: params.seed,
 				group, hidden: params.hidden,
 				review_prompt: params.vision === false || capabilities.vision !== true ? undefined
@@ -555,7 +560,13 @@ function effectiveImageInput(name: string, input: JsonObject): JsonObject {
 	const result: JsonObject = { ...input };
 	result.width ??= 768;
 	result.height ??= 1024;
-	result.steps ??= canny ? 20 : 9;
+	if (typeof result.lora === "string") result.lora = result.lora.trim();
+	if (!canny && result.model === undefined && result.lora === undefined && result.lora_scale === undefined) {
+		result.lora = DEFAULT_LORA;
+	}
+	result.model ??= result.lora === DEFAULT_LORA ? "krea-2" : "z-image-turbo";
+	if (result.lora === DEFAULT_LORA) result.lora_scale ??= 1;
+	result.steps ??= canny ? 20 : result.model === "krea-2" ? 10 : 9;
 	if (canny) result.control_strength ??= 0.85;
 	if (name === "z_image_edit") result.image_strength ??= DEFAULT_IMAGE_STRENGTH;
 	result.vision = input.vision !== false;
@@ -705,7 +716,7 @@ function statusSummary(record: JsonObject, showHidden: boolean) {
 		const { id, state, progress_step, progress_steps } = record;
 		return { id, state, progress_step, progress_steps };
 	}
-	const keys = ["id", "state", "mode", "width", "height", "steps", "seed", "image_strength", "control_strength",
+	const keys = ["id", "state", "model", "mode", "width", "height", "steps", "seed", "image_strength", "control_strength",
 		"lora", "lora_scale", "created", "seconds", "group", "hidden", "progress_step", "progress_steps", "result_id", "batch_index"];
 	const summary: JsonObject = {};
 	for (const key of keys) {

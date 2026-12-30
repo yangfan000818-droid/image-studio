@@ -112,7 +112,7 @@ test("Pi uses the same original attachment in the two ordered jobs and returns P
 	assert.notEqual(vision.client_id, generate.client_id);
 	assert.equal(generate.image_data, vision.image_data);
 	assert.deepEqual(generate, {
-		prompt, image_data: source, control: "canny", width: 512, height: 512, seed: 42,
+		prompt, image_data: source, model: "z-image-turbo", control: "canny", width: 512, height: 512, seed: 42,
 		review_prompt: "改成蓝色剪纸", client_id: generate.client_id,
 	});
 	assert.match(progress[0], /^1\/2 Qwen3-VL 反推/);
@@ -169,6 +169,25 @@ test("a failed or cancelled retry returns the saved first picture with its origi
 	}
 });
 
+test("Krea 2 and its LoRA reach both generation endpoints together", async t => {
+	const calls = studio(t, {
+		"/api/generate": renderJob, ["/api/jobs/" + renderId]: renderJob, ...imageReply(),
+	});
+	for (const name of ["z_image_generate", "z_image_edit"]) {
+		const params = { prompt, model: "krea-2", lora: "auroral-nostalgia", vision: false };
+		if (name === "z_image_edit") params.attachment = 1;
+		const tool = tools.get(name);
+		const input = validateToolArguments(tool, { type: "toolCall", id: "krea", name, arguments: params });
+		await tool.execute("krea", input);
+	}
+	const renders = calls.filter(call => call.endpoint === "/api/generate");
+	assert.equal(renders.length, 2);
+	for (const { body } of renders) {
+		assert.equal(body.model, "krea-2");
+		assert.equal(body.lora, "auroral-nostalgia");
+	}
+});
+
 test("token overflow reaches Pi before any polling or cancellation", async t => {
 	const calls = studio(t, { "/api/generate": () => Response.json({ detail: "提示词 513 Token，超过 512 上限" }, { status: 422 }) });
 	await assert.rejects(tools.get("z_image_generate").execute("budget", { prompt }), /513 Token，超过 512/);
@@ -185,6 +204,8 @@ test("an approved prompt skips vision and preserves explicit zero strength", asy
 	assert.equal(body.group, "剪纸候选");
 	assert.equal(body.hidden, true);
 	assert.equal(body.prompt, prompt);
+	assert.equal(body.model, "z-image-turbo");
+	assert.ok(!("lora" in body));
 	assert.equal(body.control_strength, 0);
 	assert.equal(body.steps, 12);
 	assert.ok(!("review_prompt" in body));
@@ -524,11 +545,12 @@ test("Pi merges equivalent render defaults and preserves explicit zero and diffe
 		"/api/vision": visionJob, ["/api/jobs/" + visionId]: visionJob, ...imageReply(),
 	});
 	const { session, faux, ask, reply, call } = await scriptedSession(t);
-	const defaults = { width: 768, height: 1024, steps: 9 };
+	const defaults = { width: 768, height: 1024 };
+	const style = { model: "krea-2", lora: "auroral-nostalgia", lora_scale: 1, steps: 10 };
 	const edit = fields => call("z_image_edit", { prompt, attachment: 1, ...fields });
 	const canny = fields => call("z_image_canny", { instruction: "画帆船", attachment: 1, ...fields });
 	faux.setResponses([
-		reply([edit({}), edit({ ...defaults, image_strength: 0.75, vision: true, review_prompt: prompt }),
+		reply([edit({}), edit({ ...defaults, ...style, image_strength: 0.75, vision: true, review_prompt: prompt }),
 			edit({ image_strength: 0 }), edit({ vision: false }), edit({ vision: false, review_prompt: "忽略" })]),
 		reply([canny({}), canny({ ...defaults, steps: 20, control_strength: 0.85, review_prompt: "画帆船" })]),
 		reply("已比较。"),
@@ -538,6 +560,27 @@ test("Pi merges equivalent render defaults and preserves explicit zero and diffe
 		[0.75, 0, 0.75, undefined]);
 	const results = session.messages.filter(message => message.role === "toolResult");
 	assert.deepEqual(results.map(message => message.isError), [false, true, false, false, true, false, true]);
+});
+
+test("Pi distinguishes the default Krea style from original models and Z-Image styles", async t => {
+	const calls = studio(t, { "/api/generate": renderJob, [`/api/jobs/${renderId}`]: renderJob, ...imageReply() });
+	const { session, faux, ask, reply, call } = await scriptedSession(t);
+	const render = fields => call("z_image_generate", { prompt, vision: false, ...fields });
+	faux.setResponses([
+		reply([render({}), render({ model: "krea-2", lora: "auroral-nostalgia", steps: 10 }),
+			render({ model: "krea-2" }), render({ lora: "auroral-nostalgia", lora_scale: 0.7 }),
+			render({ model: "z-image-turbo" }), render({ lora: "detail" }),
+			render({ model: "z-image-turbo", lora: "detail", steps: 9 })]),
+		reply("已比较。"),
+	]);
+	await ask("对比底模和风格。", 0);
+	const renders = calls.filter(item => item.endpoint === "/api/generate");
+	assert.deepEqual(renders.map(({ body }) => [body.model, body.lora, body.lora_scale]), [
+		[undefined, undefined, undefined], ["krea-2", undefined, undefined],
+		[undefined, "auroral-nostalgia", 0.7], ["z-image-turbo", undefined, undefined], [undefined, "detail", undefined],
+	]);
+	const results = session.messages.filter(message => message.role === "toolResult");
+	assert.deepEqual(results.map(message => message.isError), [false, true, false, false, false, false, true]);
 });
 
 test("blocked duplicates do not spend the allowance for distinct render variants", async t => {

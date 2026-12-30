@@ -76,11 +76,15 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         (folder / 'duplicate.json').write_text(json.dumps(settings))
         (folder / 'bad.json').write_text(json.dumps(dict(settings, id='bad', width=100)))
         (folder / 'broken.json').write_text('{')
-        with patch.object(server, 'ROOT', root):
+        (folder / 'legacy.json').write_text(json.dumps({'id': 'legacy', 'prompt': 'boat'}))
+        with patch.object(server, 'ROOT', root), patch.object(server, 'krea_available', return_value=True):
             response = await self.client.get('/api/templates')
         self.assertEqual(response.status_code, 200)
         expected = {key: value for key, value in settings.items() if key not in ('id', 'swap_hints')}
-        self.assertEqual(response.json(), [dict(expected, mode='text-to-image')])
+        preset, legacy = response.json()
+        self.assertEqual(preset, dict(expected, mode='text-to-image'))
+        self.assertEqual((legacy['steps'], legacy['lora']), (9, None))
+        self.assertNotIn('model', legacy)
 
     async def test_gallery_index_tracks_edits_and_fetches_one_page_in_requested_order(self):
         self.save(self.older)
@@ -173,7 +177,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(server, 'generate', fake_generate):
             response = await self.client.post('/api/generate', json={
-                'prompt': 'test', 'group': '候选', 'hidden': True})
+                'model': 'z-image-turbo', 'prompt': 'test', 'group': '候选', 'hidden': True})
             self.assertEqual(response.status_code, 202)
             image_id = response.json()['id']
             await server.app.state.worker

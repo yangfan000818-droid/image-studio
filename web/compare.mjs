@@ -1,4 +1,4 @@
-import { MODE_LABELS, MODAL_ZOOM_STEPS, VERDICTS, renderMode, stepZoom, formatScale } from './workflow.mjs?v=14'
+import { MODE_LABELS, MODAL_ZOOM_STEPS, VERDICTS, renderMode, stepZoom, formatScale, modelName, supportedModel } from './workflow.mjs?v=15'
 
 const MAX_ZOOM = MODAL_ZOOM_STEPS.at(-1)
 const MAX_LCS_CELLS = 1_000_000
@@ -55,6 +55,7 @@ export function comparisonFields(a, b) {
   const seed = record => asNumber(record?.seed) === undefined ? '随机' : String(asNumber(record.seed))
   const steps = record => asNumber(record?.steps) === undefined ? '—' : `${asNumber(record.steps)} 步`
   const rows = [
+    ['model', '底模', modelName(a), modelName(b)],
     ['size', '尺寸', size(a), size(b)],
     ['seed', '种子', seed(a), seed(b)],
     ['lora', 'LoRA 强度', loraSummary(a), loraSummary(b)],
@@ -164,7 +165,7 @@ function renderDetails(dialog, records, onReuse) {
     }
     if (!text.textContent) text.textContent = '无提示词'
     const button = buttons[index]
-    button.disabled = !onReuse || Boolean(record.model && record.model !== 'z-image-turbo')
+    button.disabled = !onReuse || !supportedModel(record)
     button.onclick = () => {
       dialog.close()
       onReuse(record)

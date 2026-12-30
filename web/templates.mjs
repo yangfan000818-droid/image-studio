@@ -1,3 +1,5 @@
+import { modelName } from './workflow.mjs?v=15'
+
 const storageKey = 'z-image.studio.templates.v1'
 
 function readTemplates() {
@@ -26,7 +28,7 @@ export function setupTemplates(api, capture, restore) {
       title.textContent = item.name
       const info = document.createElement('span')
       info.className = 'hint'
-      info.textContent = [local ? '我的模板' : '工程模板', item.width + ' × ' + item.height,
+      info.textContent = [local ? '我的模板' : '工程模板', modelName(item), item.width + ' × ' + item.height,
         item.steps + ' 步', item.lora].filter(Boolean).join(' · ')
       use.append(title, info)
       use.onclick = () => {

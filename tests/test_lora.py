@@ -41,6 +41,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.temp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.temp
         self.lora_dir = self.root / 'models/loras'
+        self.enterContext(mock.patch.object(server, 'KREA_WEIGHTS', self.root / 'models/krea'))
         self.enterContext(mock.patch.object(server.prompt_budget, 'measure', return_value={'remaining': 500}))
         self.lora_dir.mkdir(parents=True)
         (self.root / 'script').mkdir()
@@ -123,14 +124,97 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
             result = await server.status()
 
         self.assertEqual(result['loras'], [
-            {'id': 'mj', 'name': 'mj name', 'scale': 0.6, 'trigger': '', 'hint': 'mj hint', 'available': True},
-            {'id': 'xianxia', 'name': 'xianxia name', 'scale': 0.6, 'trigger': '',
+            {'id': 'mj', 'model': 'z-image-turbo', 'name': 'mj name', 'scale': 0.6, 'trigger': '', 'hint': 'mj hint', 'available': True},
+            {'id': 'xianxia', 'model': 'z-image-turbo', 'name': 'xianxia name', 'scale': 0.6, 'trigger': '',
              'hint': 'xianxia hint', 'available': False},
-            {'id': 'detail', 'name': 'detail name', 'scale': 0.6, 'trigger': '',
+            {'id': 'detail', 'model': 'z-image-turbo', 'name': 'detail name', 'scale': 0.6, 'trigger': '',
              'hint': 'detail hint', 'available': False},
         ])
         for item in result['loras']:
-            self.assertEqual(set(item), {'id', 'name', 'scale', 'trigger', 'hint', 'available'})
+            self.assertEqual(set(item), {'id', 'model', 'name', 'scale', 'trigger', 'hint', 'available'})
+
+    def test_krea_requires_complete_weight_files(self):
+        shard = self.root / '0.safetensors'
+        with mock.patch.object(server, 'KREA_WEIGHTS', self.root), \
+                mock.patch.object(server, 'KREA_FILES', {shard.name: 4}), \
+                mock.patch.object(server.os, 'access', return_value=True):
+            self.assertFalse(server.krea_available())
+            shard.write_bytes(b'abc')
+            self.assertFalse(server.krea_available())
+            shard.write_bytes(b'abcd')
+            self.assertTrue(server.krea_available())
+
+    async def test_default_generation_matches_status_and_token_count_for_both_modes(self):
+        self.enterContext(mock.patch.object(server, 'LORA_IDS', ('auroral-nostalgia', 'detail')))
+        self.enterContext(mock.patch.object(server, 'krea_available', return_value=True))
+        measure = self.enterContext(mock.patch.object(server.prompt_budget, 'measure_krea', return_value={'remaining': 900}))
+        style = self.write_lora('auroral-nostalgia', model='krea-2', scale=1)
+        self.write_manifest([style, self.write_lora('detail')])
+        status = await server.status()
+        self.assertEqual((status['default_model'], status['default_lora']), ('krea-2', 'auroral-nostalgia'))
+        self.assertEqual((status['model'], status['precision'], status['quantization']), ('Krea 2 Turbo', 'Q4', 4))
+        request = server.TokenRequest(prompt='boat')
+        self.assertEqual((request.model, request.lora), ('krea-2', 'auroral-nostalgia'))
+        await server.count_tokens(request)
+        measure.assert_called_once_with(server.KREA_WEIGHTS, 'boat')
+        for image, mode in [(None, 'text-to-image'), ('image', 'image-to-image')]:
+            job = await self.submit(prompt='boat', image_data=image)
+            self.assertEqual((job['mode'], job['model'], job['steps']), (mode, 'krea-2', 10))
+            self.assertEqual((job['lora'], job['lora_scale']), ('auroral-nostalgia', 1))
+        for options in ({'model': 'krea-2'}, {'lora': None}):
+            job = await self.submit(prompt='boat', **options)
+            self.assertEqual(job['model'], 'krea-2')
+            self.assertNotIn('lora', job)
+            self.assertIsNone(server.TokenRequest(prompt='boat', **options).lora)
+        await self.assert_start_error(422, '必须同时指定 lora', prompt='boat', lora_scale=0.5)
+        job = await self.submit(prompt='boat', lora='detail')
+        self.assertEqual((job['model'], job['steps'], job['lora']), ('z-image-turbo', 9, 'detail'))
+        with mock.patch.object(server, 'canny_available', return_value=True):
+            job = await self.submit(prompt='boat', image_data='image', control='canny')
+        self.assertEqual((job['model'], job['steps']), ('z-image-turbo', 20))
+        self.assertNotIn('lora', job)
+
+    async def test_default_falls_back_when_optional_weights_are_missing(self):
+        self.enterContext(mock.patch.object(server, 'LORA_IDS', ('auroral-nostalgia',)))
+        self.write_manifest([self.make_entry('auroral-nostalgia', model='krea-2', scale=1)])
+        self.enterContext(mock.patch.object(server.prompt_budget, 'measure_krea', return_value={'limit': 1024}))
+        self.enterContext(mock.patch.object(server.prompt_budget, 'measure', return_value={'limit': 512}))
+        for available, expected, limit in [(True, 'krea-2', 1024), (False, 'z-image-turbo', 512)]:
+            with mock.patch.object(server, 'krea_available', return_value=available):
+                status = await server.status()
+                settings = server.Settings(prompt='boat')
+                self.assertEqual((status['default_model'], status['default_lora']), (expected, None))
+                self.assertEqual((settings.model, settings.lora), (expected, None))
+                result = await server.count_tokens(server.TokenRequest(prompt='boat'))
+                self.assertEqual(result['limit'], limit)
+
+    async def test_krea_routes_only_compatible_styles_and_uses_its_own_budget(self):
+        self.write_manifest([self.write_lora('mj', model='krea-2', scale=1), self.write_lora('detail')])
+        for model, lora in [('krea-2', 'detail'), ('z-image-turbo', 'mj')]:
+            await self.assert_start_error(422, '仅适用于', model=model, prompt='boat', lora=lora)
+            with self.assertRaises(HTTPException) as error:
+                await server.count_tokens(server.TokenRequest(model=model, prompt='boat', lora=lora))
+            self.assertEqual(error.exception.status_code, 422)
+        for request in (server.TokenRequest, server.Settings):
+            with self.assertRaisesRegex(ValidationError, 'Canny'):
+                request(prompt='boat', model='krea-2', control='canny')
+        with mock.patch.object(server, 'krea_available', return_value=False):
+            await self.assert_start_error(503, 'Krea 2', prompt='boat', model='krea-2')
+            self.assertEqual((await self.submit(prompt='boat'))['steps'], 9)
+        with mock.patch.object(server, 'krea_available', return_value=True), \
+                mock.patch.object(server.prompt_budget, 'measure_krea', return_value={'remaining': 900}) as measure:
+            job = await self.submit(prompt='boat', model='krea-2', lora='mj', review_prompt='sail', retry_prompt='yacht')
+            self.assertEqual((job['model'], job['steps'], job['lora_scale']), ('krea-2', 10, 1))
+            self.assertEqual(measure.call_args_list, [mock.call(server.KREA_WEIGHTS, 'boat'),
+                                                      mock.call(server.KREA_WEIGHTS, 'yacht')])
+            self.assertEqual((await self.submit(prompt='boat', model='krea-2', steps=8))['steps'], 8)
+        call = await self.render_with_mock_process(model='krea-2', lora='mj', lora_scale=1)
+        self.assertEqual(Path(call.args[0]).name, 'mflux-generate-krea2')
+        self.assertEqual(call.args[call.args.index('--model') + 1], str(server.KREA_WEIGHTS))
+        self.assertEqual(call.args[call.args.index('--base-model') + 1], 'krea-2')
+        self.assertEqual(call.args[call.args.index('--scheduler') + 1], 'euler')
+        self.assertEqual(call.args[call.args.index('--guidance') + 1], '1.0')
+        self.assertIn('--no-bake-lora', call.args)
 
     async def test_manifest_validation_skips_invalid_entries(self):
         good = self.write_lora('mj')
@@ -433,7 +517,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
                 try:
                     unmatched = await asyncio.to_thread(
                         lora_compat.unmatched_mflux_keys,
-                        loras / item['file'], normalized=True)
+                        loras / item['file'], model=item.get('model', server.Z_IMAGE_MODEL), normalized=True)
                 except ImportError:
                     self.skipTest('mflux is not installed')
                 self.assertEqual(unmatched, [])

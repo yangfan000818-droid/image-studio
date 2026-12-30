@@ -39,10 +39,34 @@ from script import controlnet, lora_compat, prompt_budget, vision
 from script.render_admission import DRAFT_ID, PROTOCOL
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_MODEL = 'z-image-turbo'
+Z_IMAGE_MODEL = 'z-image-turbo'
 MODEL = dict(name='Z-Image-Turbo', precision='BF16', quantization=None, steps=9, cli='mflux-generate-z-image-turbo')
+KREA_MODEL = 'krea-2'
+DEFAULT_LORA = 'auroral-nostalgia'
+MODELS = {
+    Z_IMAGE_MODEL: MODEL,
+    KREA_MODEL: dict(name='Krea 2 Turbo', precision='Q4', quantization=4, steps=10, cli='mflux-generate-krea2'),
+}
 CONTROLNET_WEIGHTS = ROOT / 'models' / controlnet.MODEL
-BASE_WEIGHTS = ROOT / 'models' / f"{DEFAULT_MODEL}-mflux-{MODEL['precision'].lower()}"
+BASE_WEIGHTS = ROOT / 'models' / f"{Z_IMAGE_MODEL}-mflux-{MODEL['precision'].lower()}"
+KREA_WEIGHTS = ROOT / 'models' / 'krea-2-turbo-mflux-q4'
+# Byte sizes from mflux-community/krea-2-turbo-mflux-q4 at fa0ba74dc2e50c4288a81216e05487c343196bf7.
+KREA_FILES = {
+    'model.safetensors.index.json': 49163,
+    '0.safetensors': 2142209936,
+    '1.safetensors': 2141976393,
+    '2.safetensors': 2141976439,
+    '3.safetensors': 787372770,
+    'text_encoder/model.safetensors.index.json': 22944,
+    'text_encoder/0.safetensors': 2141144740,
+    'text_encoder/1.safetensors': 2120876171,
+    'text_encoder/2.safetensors': 2118243237,
+    'text_encoder/3.safetensors': 1664715647,
+    'tokenizer/tokenizer.json': 11422650,
+    'tokenizer/tokenizer_config.json': 664,
+    'vae/model.safetensors.index.json': 13512,
+    'vae/0.safetensors': 507149539,
+}
 OUTPUT = Path.home() / 'Pictures/Z-Image'
 OMLX = Path.home() / '.omlx'
 ID_PATTERN = re.compile(r'[0-9]{8}-[0-9]{6}-[0-9a-f]{8}')
@@ -69,7 +93,7 @@ TERMINAL_JOB_TTL = 600
 MAX_TERMINAL_JOBS = 256
 LORA_IDS = ('xianxia', 'detail', 'character', 'anime', 'lyara', 'ink-style',
             'cg-portrait', 'dark-gothic', 'aw-portrait', 'pixel-art',
-            'gothic-lines', 'ob-portrait', 'impasto')
+            'gothic-lines', 'ob-portrait', 'impasto', 'auroral-nostalgia')
 LORA_DIR = ROOT / 'models' / 'loras'
 LORA_MANIFEST = ROOT / 'script' / 'loras.json'
 LORA_MAX_SCALE = 1.5
@@ -81,10 +105,36 @@ GroupName = Annotated[str, Field(min_length=1, max_length=64, pattern=r'^[^\x00-
 HistoryId = Annotated[str, Field(pattern=f'^{ID_PATTERN.pattern}$')]
 
 
-class Prompt(BaseModel):
+def default_model():
+    return KREA_MODEL if krea_available() else Z_IMAGE_MODEL
+
+
+def model_for_prompt(data):
+    if data['control']:
+        return Z_IMAGE_MODEL
+    if data['lora'] is not None:
+        entry = load_lora_manifest().get(data['lora'])
+        return entry['model'] if entry else Z_IMAGE_MODEL
+    return default_model()
+
+
+class TokenRequest(BaseModel):
     model_config = ConfigDict(extra='forbid', str_strip_whitespace=True, strict=True)
-    model: Literal['z-image-turbo'] = DEFAULT_MODEL
     prompt: str = Field(min_length=1, max_length=PROMPT_LIMIT)
+    control: Literal['canny'] | None = None
+    lora: str | None = Field(default=None, max_length=64)
+    model: Literal['z-image-turbo', 'krea-2'] = Field(default_factory=model_for_prompt)
+
+    @model_validator(mode='after')
+    def resolve_style(self):
+        if self.control and self.model != Z_IMAGE_MODEL:
+            raise ValueError('Canny 控轮廓仅支持 Z-Image-Turbo')
+        # Selecting a model alone requests its original weights, including on template replay.
+        if self.model == KREA_MODEL and self.model_fields_set.isdisjoint({'model', 'lora', 'lora_scale'}):
+            entry = load_lora_manifest().get(DEFAULT_LORA)
+            if entry and entry['model'] == self.model and lora_available(entry):
+                self.lora = DEFAULT_LORA
+        return self
 
 
 class ImageInput(BaseModel):
@@ -104,11 +154,6 @@ class VisionRequest(ImageInput):
         if (self.image_data is None) == (self.image_id is None):
             raise ValueError('请提供一张图片或一个历史图片 ID')
         return self
-
-
-class TokenRequest(Prompt):
-    lora: str | None = Field(default=None, max_length=64)
-    control: Literal['canny'] | None = None
 
 
 class Batch(BaseModel):
@@ -134,15 +179,13 @@ class Batch(BaseModel):
         return self
 
 
-class Settings(Prompt, ImageInput):
+class Settings(TokenRequest, ImageInput):
     width: OutputSide = 768
     height: OutputSide = 1024
-    steps: int = Field(default=MODEL['steps'], ge=1, le=20)
+    steps: int = Field(default_factory=lambda data: MODELS[data['model']]['steps'], ge=1, le=20)
     seed: int | None = Field(default=None, ge=0, le=4294967295)
     image_strength: float = Field(default=0.75, ge=0, le=1)
-    control: Literal['canny'] | None = None
     control_strength: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
-    lora: str | None = Field(default=None, max_length=64)
     lora_scale: float | None = Field(default=None, ge=0, le=LORA_MAX_SCALE, allow_inf_nan=False)
     review_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
     retry_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
@@ -261,8 +304,12 @@ def load_lora_manifest():
     expected = {'id', 'name', 'file', 'scale', 'trigger', 'hint', 'url', 'sha256', 'size'}
     entries = {}
     for item in data:
-        if not isinstance(item, dict) or set(item) != expected:
+        if not isinstance(item, dict) or set(item) - {'model'} != expected:
             logging.warning('Skipping malformed LoRA manifest entry')
+            continue
+        model = item.get('model', Z_IMAGE_MODEL)
+        if not isinstance(model, str) or model not in MODELS:
+            logging.warning('Skipping LoRA with unknown model: %r', model)
             continue
         ident = item['id']
         if ident not in LORA_IDS or ident in entries:
@@ -283,7 +330,7 @@ def load_lora_manifest():
             logging.warning('Skipping invalid LoRA manifest entry for %r', ident)
             continue
         entries[ident] = {
-            'id': ident, 'name': name.strip(), 'file': file, 'scale': float(scale),
+            'id': ident, 'model': model, 'name': name.strip(), 'file': file, 'scale': float(scale),
             'trigger': trigger.strip(), 'hint': hint.strip(), 'url': url,
             'sha256': sha256, 'size': size,
         }
@@ -329,7 +376,7 @@ def lora_available(entry):
 def lora_status_entries():
     return [
         {
-            'id': entry['id'], 'name': entry['name'], 'scale': entry['scale'],
+            'id': entry['id'], 'model': entry['model'], 'name': entry['name'], 'scale': entry['scale'],
             'trigger': entry['trigger'], 'hint': entry['hint'],
             'available': lora_available(entry),
         }
@@ -376,12 +423,14 @@ async def verify_lora(entry):
     return path
 
 
-def lora_entry(ident):
+def lora_entry(ident, model):
     entry = load_lora_manifest().get(ident)
     if entry is None:
         if not LORA_MANIFEST.is_file():
             raise LoraError('尚未配置 LoRA 清单，无法使用画面风格', 422)
         raise LoraError(f'未知或未注册的 LoRA：{ident}', 422)
+    if entry['model'] != model:
+        raise LoraError(f'{entry["name"]} 仅适用于 {MODELS[entry["model"]]["name"]}', 422)
     return entry
 
 
@@ -391,14 +440,14 @@ def effective_prompt(prompt, entry):
     return prompt
 
 
-async def prepare_lora_request(lora, lora_scale, prompt):
+async def prepare_lora_request(lora, lora_scale, prompt, model):
     if lora is None:
         if lora_scale is not None:
             raise LoraError('指定 lora_scale 时必须同时指定 lora', 422)
         return {}
     if not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', lora):
         raise LoraError('LoRA 必须使用已注册的 ID，不能填写本地路径或 URL', 422)
-    entry = lora_entry(lora)
+    entry = lora_entry(lora, model)
     scale = entry['scale'] if lora_scale is None else float(lora_scale)
     if not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE):
         raise LoraError('LoRA 强度必须大于 0 且不超过 1.5', 422)
@@ -423,7 +472,8 @@ def snapshot_lora(entry, folder):
     except (OSError, subprocess.SubprocessError) as exc:
         raise LoraError(f'无法创建 LoRA 权重快照：{entry["name"]}', 409) from exc
     try:
-        lora_compat.normalize_safetensors_snapshot(snapshot)
+        if entry.get('model', Z_IMAGE_MODEL) == Z_IMAGE_MODEL:
+            lora_compat.normalize_safetensors_snapshot(snapshot)
     except ValueError as exc:
         raise LoraError(f'LoRA 权重格式不兼容：{entry["name"]}', 409) from exc
     except OSError as exc:
@@ -436,7 +486,7 @@ async def prepare_lora_job(job, folder, *, reuse=False):
         if 'lora_scale' in job:
             raise LoraError('任务缺少 lora 但带有 lora_scale', 409)
         return None
-    entry = lora_entry(job['lora'])
+    entry = lora_entry(job['lora'], job['model'])
     scale = job.get('lora_scale')
     if (isinstance(scale, bool) or not isinstance(scale, (int, float))
             or not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE)):
@@ -457,6 +507,24 @@ def controlnet_cli():
     return Path(sys.executable).parent / controlnet.CLI
 
 
+def model_weights(model):
+    return KREA_WEIGHTS if model == KREA_MODEL else BASE_WEIGHTS
+
+
+def krea_available():
+    cli = Path(sys.executable).parent / MODELS[KREA_MODEL]['cli']
+    if not os.access(cli, os.X_OK):
+        return False
+    try:
+        for name, size in KREA_FILES.items():
+            info = (KREA_WEIGHTS / name).stat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def canny_available():
     return (os.access(controlnet_cli(), os.X_OK) and find_spec('cv2') is not None
             and controlnet.installed(CONTROLNET_WEIGHTS))
@@ -473,6 +541,8 @@ def build_render_args(job, folder, cli, weights, lora_path=None, lora_scale=None
     base_model = controlnet.BASE_MODEL if job.get('control') == 'canny' else job['model']
     args = [str(cli), '--model', str(weights), '--base-model', base_model,
             '--low-ram', '--no-exif', '--prompt', '-', '--output', str(folder / 'image.png')]
+    if base_model == KREA_MODEL:
+        args.extend(['--scheduler', 'euler', '--guidance', '1.0'])
     if lora_path is not None:
         # Apply the low-rank matrices at runtime instead of merging a second set of dense weights.
         args.extend(['--lora', str(lora_path), str(lora_scale), '--no-bake-lora'])
@@ -1189,8 +1259,8 @@ async def render(job, folder, lock, *, shared=None):
     if is_canny:
         cli, weights = controlnet_cli(), private / 'union'
     else:
-        cli = Path(sys.executable).parent / MODEL['cli']
-        weights = BASE_WEIGHTS
+        cli = Path(sys.executable).parent / MODELS[job['model']]['cli']
+        weights = model_weights(job['model'])
     if is_canny and not (shared and weights.is_dir()):
         stop = threading.Event()
         check = asyncio.create_task(asyncio.to_thread(controlnet.snapshot, CONTROLNET_WEIGHTS, weights, stop))
@@ -1706,11 +1776,16 @@ async def status():
     job = app.state.job
     if job and job.get('mode') == 'vision':
         job = {key: value for key, value in job.items() if key != 'vision'}
-    return {'model': MODEL['name'], 'precision': MODEL['precision'], 'quantization': MODEL['quantization'],
+    model = default_model()
+    config = MODELS[model]
+    loras = lora_status_entries()
+    style = next((item['id'] for item in loras if item['id'] == DEFAULT_LORA
+                  and item['model'] == model and item['available']), None)
+    return {'model': config['name'], 'precision': config['precision'], 'quantization': config['quantization'],
             'job': job,
-            'default_model': DEFAULT_MODEL, 'history_revision': app.state.history_revision,
-            'models': {DEFAULT_MODEL: MODEL},
-            'loras': lora_status_entries(),
+            'default_model': model, 'default_lora': style, 'history_revision': app.state.history_revision,
+            'models': {Z_IMAGE_MODEL: MODEL, KREA_MODEL: {**MODELS[KREA_MODEL], 'available': model == KREA_MODEL}},
+            'loras': loras,
             'capabilities': {'image_to_image': True, 'controlnet_canny': canny_available(),
                              'canny_preview': canny_preview_available(),
                              'client_cancellation': True, 'history_revision': True,
@@ -1890,10 +1965,11 @@ async def start_vision(request: VisionRequest):
         return job
 
 
-async def prompt_usage(text, control):
-    weights = CONTROLNET_WEIGHTS if control else BASE_WEIGHTS
+async def prompt_usage(text, request):
+    weights = CONTROLNET_WEIGHTS if request.control else model_weights(request.model)
+    measure = prompt_budget.measure_krea if request.model == KREA_MODEL else prompt_budget.measure
     try:
-        return await asyncio.to_thread(prompt_budget.measure, weights, text)
+        return await asyncio.to_thread(measure, weights, text)
     except FileNotFoundError:
         raise HTTPException(503, '未找到本地分词器，请检查模型文件。') from None
     except Exception:
@@ -1904,16 +1980,16 @@ async def prompt_usage(text, control):
 @app.post('/api/tokens')
 async def count_tokens(request: TokenRequest):
     try:
-        entry = lora_entry(request.lora) if request.lora else None
+        entry = lora_entry(request.lora, request.model) if request.lora else None
     except LoraError as exc:
         raise HTTPException(exc.status, str(exc)) from None
     text = effective_prompt(request.prompt, entry)
-    usage = await prompt_usage(text, request.control)
+    usage = await prompt_usage(text, request)
     return {**usage, 'trigger_added': text != request.prompt}
 
 
-async def validate_budget(prompt, fields, control, label):
-    usage = await prompt_usage(fields.get('effective_prompt', prompt), control)
+async def validate_budget(prompt, fields, settings, label):
+    usage = await prompt_usage(fields.get('effective_prompt', prompt), settings)
     if usage['remaining'] < 0:
         raise HTTPException(422, f"{label}连同模板共 {usage['tokens']} Token，超过 {usage['limit']} 上限。"
                             f"请缩短至少 {-usage['remaining']} Token，超出部分从「{usage['overflow']}」附近开始。")
@@ -1931,12 +2007,14 @@ async def start(settings: Settings):
         submission = {'client_id': settings.client_id, 'cancelled': False}
         app.state.submission = submission
     try:
-        lora_fields = await prepare_lora_request(settings.lora, settings.lora_scale, settings.prompt)
-        await validate_budget(settings.prompt, lora_fields, settings.control, '提示词')
+        lora_fields = await prepare_lora_request(settings.lora, settings.lora_scale, settings.prompt, settings.model)
+        if settings.model == KREA_MODEL and not krea_available():
+            raise HTTPException(503, 'Krea 2 Turbo 不可用，请检查本地 Q4 权重和 mflux 命令。')
+        await validate_budget(settings.prompt, lora_fields, settings, '提示词')
         retry = None
         if settings.retry_prompt:
-            retry = await prepare_lora_request(settings.lora, settings.lora_scale, settings.retry_prompt)
-            await validate_budget(settings.retry_prompt, retry, settings.control, '补画提示词')
+            retry = await prepare_lora_request(settings.lora, settings.lora_scale, settings.retry_prompt, settings.model)
+            await validate_budget(settings.retry_prompt, retry, settings, '补画提示词')
             retry['prompt'] = settings.retry_prompt
             if settings.seed is None:
                 retry['seed'] = secrets.randbits(32)
@@ -2049,11 +2127,12 @@ def templates():
             data = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(data, dict) or data.get('id') != path.stem:
                 continue
-            settings = Settings.model_validate({key: data[key] for key in fields if key in data})
+            settings = Settings(model=data.get('model', Z_IMAGE_MODEL), **{key: data[key] for key in fields if key in data})
         except (OSError, ValueError):
             continue
         name = data.get('name')
-        presets.append(dict(settings.model_dump(include=fields), mode='text-to-image',
+        preset_fields = fields | {'model'} if 'model' in data else fields
+        presets.append(dict(settings.model_dump(include=preset_fields), mode='text-to-image',
                             name=name if isinstance(name, str) and name else path.stem))
     return presets
 

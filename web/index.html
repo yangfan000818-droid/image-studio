@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Image Studio</title>
-  <link rel="stylesheet" href="/studio.css?v=28">
+  <link rel="stylesheet" href="/studio.css?v=29">
   <link rel="stylesheet" href="/compare.css">
-  <script type="module" src="/studio.js?v=56"></script>
+  <script type="module" src="/studio.js?v=58"></script>
 </head>
 <body>
 <header class="topbar" id="top">
@@ -42,6 +42,13 @@
                 <span class="section-index" aria-hidden="true">01</span>
                 <h2 id="reference-title">模式与参考图</h2>
                 <a href="#result-panel" id="inspect-source" class="section-link end" hidden>查看参考图</a>
+              </div>
+              <div class="lora-row">
+                <label for="model">底模</label>
+                <select id="model">
+                  <option value="z-image-turbo">Z-Image-Turbo · BF16</option>
+                  <option value="krea-2" disabled>Krea 2 Turbo · Q4</option>
+                </select>
               </div>
               <fieldset class="modes">
                 <legend class="sr-only">生成模式</legend>

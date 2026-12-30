@@ -6,7 +6,7 @@ url=http://127.0.0.1:7860
 log="$PWD/studio.log"
 
 ready() {
-  curl --noproxy '*' -fs --max-time 2 "$url/api/status" | grep -q '"model":"Z-Image-Turbo"'
+  curl --noproxy '*' -fs --max-time 2 "$url/api/status" | grep -q '"default_model":'
 }
 
 if ! ready; then

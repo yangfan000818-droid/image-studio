@@ -553,6 +553,8 @@ main.shell.workbench {
 .modes input:checked + span { color: var(--accent); }
 .modes label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .modes label:hover { border-color: var(--border-strong); color: var(--text); }
+.modes label:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+.modes input:disabled { cursor: not-allowed; }
 .modes label:has(input:checked):hover { border-color: rgba(143, 227, 238, .72); }
 
 #draft-fields:disabled .modes label,

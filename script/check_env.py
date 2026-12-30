@@ -54,6 +54,15 @@ async def main():
     except Exception as exc:
         print(f'请检查 {server.BASE_WEIGHTS.name} 分片和分词器（{type(exc).__name__}）')
         ready = False
+    if server.krea_available():
+        try:
+            server.prompt_budget.measure_krea(server.KREA_WEIGHTS, '帆船')
+            print('Krea 2 Turbo Q4（可选）权重分片与分词器就绪')
+        except Exception as exc:
+            print(f'请检查 Krea 2 Turbo 分词器（{type(exc).__name__}）')
+            ready = False
+    else:
+        print('Krea 2 Turbo Q4（可选）命令或权重缺失')
     try:
         async with server.omlx_client(3) as client:
             await server.guarded_pool_status(client)

@@ -61,7 +61,7 @@ def download(entry):
 
 
 async def main():
-    parser = argparse.ArgumentParser(description='安装或校验 Z-Image-Turbo 本地 LoRA')
+    parser = argparse.ArgumentParser(description='安装或校验 Image Studio 本地 LoRA')
     parser.add_argument('--check', action='store_true', help='仅离线校验')
     parser.add_argument('ids', nargs='*', help='要处理的 LoRA ID，默认全部')
     args = parser.parse_args()
@@ -84,9 +84,10 @@ async def main():
                 print(f'{ident} 下载中', flush=True)
                 download(entry)
             try:
-                unmatched = lora_compat.unmatched_mflux_keys(LORA_DIR / entry['file'])
+                unmatched = lora_compat.unmatched_mflux_keys(LORA_DIR / entry['file'], model=entry['model'])
             except ImportError:
-                unmatched = []
+                print(f'{ident} 文件校验通过，缺少 mflux 映射，未检查兼容性', flush=True)
+                continue
             if unmatched:
                 raise ValueError(f'存在 {len(unmatched)} 个不被 mflux 支持的权重键')
             print(f'{ident} 校验通过', flush=True)

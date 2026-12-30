@@ -26,6 +26,7 @@ def source_image():
 class VisionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(server, 'krea_available', return_value=False))
         self.enterContext(mock.patch.object(server.prompt_budget, 'measure', return_value={'remaining': 500}))
         self.output = self.root / 'output'
         self.enterContext(mock.patch.object(server, 'OUTPUT', self.output))

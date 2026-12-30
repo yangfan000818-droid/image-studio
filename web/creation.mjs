@@ -1,4 +1,4 @@
-import { renderMode } from './workflow.mjs?v=14'
+import { recordModel, renderMode } from './workflow.mjs?v=15'
 
 const ranges = {
   seed: [0, 4294967295, '例如 42, 43, 44'],
@@ -61,8 +61,8 @@ export function promptMeter(api, onChange) {
   const detail = document.querySelector('#budget-detail')
   const meter = document.querySelector('#budget-bar')
   let lastKey, timer
-  return (prompt, mode, lora) => {
-    const body = { prompt: prompt.trim() }
+  return (prompt, mode, lora, model) => {
+    const body = { model, prompt: prompt.trim() }
     if (mode === 'canny') body.control = 'canny'
     else if (lora) body.lora = lora
     const key = JSON.stringify(body)
@@ -119,7 +119,8 @@ export function timingText(record) {
 export function estimatedSeconds(job, records) {
   const values = []
   for (const item of records) {
-    if (renderMode(item) !== renderMode(job) || item.width !== job.width || item.height !== job.height ||
+    if (recordModel(item) !== recordModel(job) || renderMode(item) !== renderMode(job) ||
+        item.width !== job.width || item.height !== job.height ||
         item.steps !== job.steps || Boolean(item.lora) !== Boolean(job.lora) ||
         Boolean(item.review_prompt) !== Boolean(job.review_prompt) ||
         (renderMode(job) === 'edit' && item.image_strength !== job.image_strength)) continue

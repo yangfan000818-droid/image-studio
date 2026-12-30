@@ -31,6 +31,20 @@ test('text, ordinary edit and Canny submit exclusive fields, preserve zero seed 
   })
 })
 
+test('Krea 2 keeps its model and style together and estimates duration from the same model', () => {
+  const model = 'krea-2'
+  const style = { model, id: 'auroral-nostalgia', available: true }
+  const input = { ...settings, model, lora: style, loraScale: 1 }
+  const payload = generationPayload(input)
+  assert.equal(payload.model, model)
+  assert.equal(payload.lora, style.id)
+  assert.equal(generationPayload({ ...input, mode: 'edit' }).image_data, source)
+  assert.throws(() => generationPayload({ ...input, mode: 'canny' }), /Canny/)
+  assert.throws(() => generationPayload({ ...input, lora }), /LoRA/)
+  assert.throws(() => generationPayload({ ...settings, lora: style }), /LoRA/)
+  assert.equal(estimatedSeconds(payload, [{ ...payload, seconds: 45 }, { ...payload, model: undefined, seconds: 10 }]), 45)
+})
+
 test('custom review criteria survive edits and an empty criterion follows the new prompt', () => {
   assert.equal(generationPayload({ ...settings, reviewPrompt: '  只有一条船  ' }).review_prompt, '只有一条船')
   assert.equal(generationPayload({ ...settings, reviewPrompt: ' ' }).review_prompt, settings.prompt.trim())

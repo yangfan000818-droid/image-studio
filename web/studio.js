@@ -3,12 +3,13 @@ import {
   renderMode, renderBlock, renderPreviewView, previewGenerating, generationPayload, showsHiddenHistory,
   historyGroups, filterHistoryRecords, historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
-  stepZoom, fitBox, sharedJobSummary, formatScale
-} from './workflow.mjs?v=14'
+  stepZoom, fitBox, sharedJobSummary, formatScale,
+  DEFAULT_MODEL, KREA_MODEL, recordModel, modelName, supportedModel
+} from './workflow.mjs?v=15'
 import { isValidSize, setupSizes } from './sizes.mjs'
-import { openComparison } from './compare.mjs'
-import { setupTemplates } from './templates.mjs'
-import { estimatedSeconds, promptMeter, syncBatch, timingText } from './creation.mjs'
+import { openComparison } from './compare.mjs?v=2'
+import { setupTemplates } from './templates.mjs?v=2'
+import { estimatedSeconds, promptMeter, syncBatch, timingText } from './creation.mjs?v=2'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -18,6 +19,9 @@ const workspace = el('#workspace')
 const controlsBody = el('#controls-body')
 const form = el('#controls')
 const fields = el('#draft-fields')
+const modelField = el('#model')
+const kreaOption = modelField.querySelector('option[value="krea-2"]')
+const cannyMode = el('input[name="mode"][value="canny"]')
 const promptField = el('#prompt')
 const instructionField = el('#instruction')
 const sourceField = el('#source-image')
@@ -131,7 +135,12 @@ const sharedNodeTargets = {
 
 let mode = 'text'
 let modeChosen = false
-const stepsByMode = { ordinary: String(DEFAULT_STEPS.text), canny: String(DEFAULT_STEPS.canny) }
+let model = DEFAULT_MODEL
+let models = {}
+let defaultsPending = true
+let defaultLora
+const stepsByMode = { [DEFAULT_MODEL]: String(DEFAULT_STEPS.text), canny: String(DEFAULT_STEPS.canny) }
+const stylesByModel = new Map()
 let sourceData
 let sourceLoading = false
 let sourceRevision = 0
@@ -223,16 +232,11 @@ function formatElapsed(seconds) {
   const total = Math.max(0, Math.floor(seconds))
   return total < 60 ? total + ' 秒' : Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0')
 }
-function recordModel(record) {
-  return record.model || 'z-image-turbo'
-}
-function modelName(record) {
-  return recordModel(record) === 'z-image-turbo' ? 'Z-Image-Turbo' : 'Anima Turbo'
-}
 function historyRecord(record) {
+  const fallback = renderMode(record) === 'canny' ? DEFAULT_STEPS.canny : models[recordModel(record)]?.steps ?? DEFAULT_STEPS.text
   return {
     ...record,
-    steps: Number.isFinite(record.steps) && record.steps >= 1 ? record.steps : DEFAULT_STEPS[renderMode(record) || 'text'],
+    steps: Number.isFinite(record.steps) && record.steps >= 1 ? record.steps : fallback,
     seconds: Number.isFinite(record.seconds) ? record.seconds : 0
   }
 }
@@ -267,7 +271,7 @@ function loraDescription(record) {
   return '风格 ' + (item?.name || record.lora) + scale + (item?.available ? '' : '（权重缺失）')
 }
 function currentLora() {
-  return loras.find(item => item.id === loraField.value)
+  return loras.find(item => item.model === model && item.id === loraField.value)
 }
 function updateLoraUI() {
   const id = loraField.value
@@ -287,17 +291,22 @@ function syncLoras(value) {
     item && typeof item.id === 'string' && typeof item.name === 'string' &&
     Number.isFinite(item.scale) && typeof item.available === 'boolean'
   ).map(item => ({
-    id: item.id, name: item.name, scale: item.scale,
+    id: item.id, model: recordModel(item), name: item.name, scale: item.scale,
     trigger: typeof item.trigger === 'string' ? item.trigger : '',
     hint: typeof item.hint === 'string' ? item.hint : '', available: item.available
   })) : []
   const signature = JSON.stringify(items)
   if (signature === loraSignature) return
-  const selectedLora = loraField.value
   loraSignature = signature
   loras = items
+  showLoras(loraField.value)
+  if (canvasResult) showCanvasResult(canvasResult)
+  if (galleryModal.open && modalRecord) renderGalleryModal(modalRecord)
+}
+function showLoras(selectedLora) {
   const options = [new Option('原始模型（不使用 LoRA）', '')]
-  const remaining = new Map(loras.map(item => [item.id, new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id)]))
+  const compatible = loras.filter(item => item.model === model)
+  const remaining = new Map(compatible.map(item => [item.id, new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id)]))
   for (const [label, ids] of loraGroups) {
     const group = document.createElement('optgroup')
     group.label = label
@@ -309,14 +318,27 @@ function syncLoras(value) {
     if (group.childElementCount) options.push(group)
   }
   options.push(...remaining.values())
-  if (selectedLora && !loras.some(item => item.id === selectedLora)) options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
+  if (selectedLora && !compatible.some(item => item.id === selectedLora)) options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
   loraField.replaceChildren(...options)
   loraField.value = selectedLora
-  if (canvasResult) showCanvasResult(canvasResult)
-  if (galleryModal.open && modalRecord) renderGalleryModal(modalRecord)
+}
+function setModel(next) {
+  defaultsPending = false
+  if (model === next) return
+  if (mode === 'canny') {
+    setMode('edit')
+    view = sourceData ? 'original' : 'result'
+  }
+  stepsByMode[model] = stepsField.value
+  stylesByModel.set(model, { id: loraField.value, scale: loraScale.valueAsNumber })
+  model = modelField.value = next
+  stepsField.value = stepsByMode[model] ?? models[model].steps
+  const style = stylesByModel.get(model) ?? loras.find(item => item.model === model && item.id === defaultLora && item.available)
+  showLoras(style?.id || '')
+  if (style?.id) setLoraScale(style.scale)
 }
 function setMode(next) {
-  const bucket = value => value === 'canny' ? 'canny' : 'ordinary'
+  const bucket = value => value === 'canny' ? 'canny' : model
   if (mode !== next) {
     stepsByMode[bucket(mode)] = stepsField.value
     stepsField.value = stepsByMode[bucket(next)]
@@ -348,7 +370,7 @@ function captureTemplate() {
   if (!form.reportValidity()) throw new Error('请检查生成设置。')
   const [width, height] = sizeField.value.split('x').map(Number)
   const record = {
-    prompt: promptField.value.trim(), width, height, steps: stepsField.valueAsNumber,
+    model, prompt: promptField.value.trim(), width, height, steps: stepsField.valueAsNumber,
     mode: { text: 'text-to-image', edit: 'image-to-image', canny: 'controlnet' }[mode]
   }
   if (seedField.value !== '') record.seed = seedField.valueAsNumber
@@ -360,15 +382,20 @@ function captureTemplate() {
 }
 function restore(record) {
   if (fields.disabled || sourceLoading) return
-  if (recordModel(record) !== 'z-image-turbo' || !isValidSize(record.width, record.height)) {
+  if (!supportedModel(record) || !isValidSize(record.width, record.height)) {
     notice = '当前模型或尺寸不支持复用。'
     updateUI()
+    return
+  }
+  if (recordModel(record) === KREA_MODEL && (kreaOption.disabled || renderMode(record) === 'canny')) {
+    editDraft('请检查 Krea 2 Turbo 权重和生成模式。')
     return
   }
   if (libraryExpanded) setLibraryExpanded(false)
   clearSourceInput()
   modeChosen = true
   const restoredMode = renderMode(record) || 'text'
+  setModel(recordModel(record))
   setMode(restoredMode)
   promptField.value = record.prompt || ''
   instructionField.value = ''
@@ -384,7 +411,7 @@ function restore(record) {
   if (restoredMode !== 'text') messages.push('请重新选择参考图。')
   // A Canny record has no LoRA; keep the inactive ordinary-mode choice.
   if (restoredMode !== 'canny') {
-    const item = loras.find(lora => lora.id === record.lora)
+    const item = loras.find(lora => lora.model === model && lora.id === record.lora)
     loraField.value = item?.id || ''
     if (item) setLoraScale(Number.isFinite(record.lora_scale) ? record.lora_scale : item.scale)
     else if (record.lora) messages.push('原风格已移除，已改用原始模型。')
@@ -442,7 +469,7 @@ function showCanvasResult(record, openReport = false) {
       if (lightbox.open) lightbox.querySelector('img').src = src
     }
     hero.alt = modelName(record) + ' 生成的图片'
-    el('#reuse').hidden = recordModel(record) !== 'z-image-turbo'
+    el('#reuse').hidden = !supportedModel(record)
     download.href = src
     download.download = recordModel(record) + '-' + record.id + '.png'
     text(el('#caption'), modelName(record) + ' · ' + record.width + ' × ' + record.height)
@@ -550,7 +577,7 @@ function updateSharedJob() {
     text(sharedSize, summary.sizeText || '—')
     text(sharedSteps, summary.stepsText || '—')
     text(sharedSeed, summary.seedText)
-    text(sharedLora, summary.loraText)
+    text(sharedLora, modelName(run.job) + ' · ' + summary.loraText)
     sharedGroupRow.hidden = !summary.group
     text(sharedGroup, summary.group)
     sharedHiddenRow.hidden = !summary.hidden
@@ -664,7 +691,7 @@ function renderGalleryModal(record) {
   const promptText = typeof record.prompt === 'string' ? record.prompt.trim() : ''
   promptEl.hidden = !promptText
   text(promptEl, promptText)
-  modalReuseButton.hidden = recordModel(record) !== 'z-image-turbo'
+  modalReuseButton.hidden = !supportedModel(record)
   modalDownload.href = src
   modalDownload.download = recordModel(record) + '-' + record.id + '.png'
   updateVisionReport(el('#modal-vision-report'), record.vision, false)
@@ -866,7 +893,7 @@ function historyButton(record, fresh) {
   const modeName = MODE_LABELS[renderMode(record)]
   const label = [modelName(record), modeName, created.toLocaleString(), fromPi && 'Pi 调用',
     record.group, record.hidden === true && '已隐藏'].filter(Boolean).join(' · ')
-  button.title = [label, recordModel(record) === 'z-image-turbo' && record.prompt, loraDescription(record)].filter(Boolean).join(' · ')
+  button.title = [label, supportedModel(record) && record.prompt, loraDescription(record)].filter(Boolean).join(' · ')
   button.setAttribute('aria-label', label)
   button.append(image, time)
   if (record.hidden === true || fromPi || renderMode(record) === 'canny') {
@@ -1054,6 +1081,7 @@ function blockReason() {
   if (isActive(run?.job)) return '当前任务结束后可继续编辑。'
   if (clearing) return '正在更新图库。'
   if (sourceLoading) return '正在读取参考图。'
+  if (model === KREA_MODEL && kreaOption.disabled) return '请检查 Krea 2 Turbo Q4 权重和 mflux 命令。'
   if (promptField.validity.customError) return promptField.validationMessage
   const reason = renderBlock(mode, sourceData, capabilities)
   if (reason) return reason
@@ -1062,8 +1090,13 @@ function blockReason() {
   return ''
 }
 function updateControls() {
+  cannyMode.disabled = model !== DEFAULT_MODEL
+  cannyMode.parentElement.title = cannyMode.disabled ? 'Canny 控轮廓仅支持 Z-Image-Turbo' : ''
+  const activeModel = isActive(run?.job) && run.kind === 'render' ? run.job.model ?? model : model
+  const precision = models[activeModel]?.precision
+  text(el('#precision'), precision ? 'MLX · ' + precision : 'MLX')
   updateLoraUI()
-  updateBudget(capabilities.prompt_tokens ? promptField.value : '', mode, loraField.value)
+  updateBudget(capabilities.prompt_tokens ? promptField.value : '', mode, loraField.value, model)
   batchField.parentElement.hidden = !capabilities.batch
   if (!capabilities.batch) batchField.value = ''
   const batch = syncBatch(mode, Boolean(currentLora()))
@@ -1298,8 +1331,15 @@ async function poll() {
     capabilities = status.capabilities || {}
     el('#connection').classList.add('online')
     text(el('#connection'), '本机已连接')
-    text(el('#precision'), status.precision ? 'MLX · ' + status.precision : 'MLX')
+    models = status.models || {}
+    kreaOption.disabled = !models[KREA_MODEL]?.available
+    text(kreaOption, 'Krea 2 Turbo · Q4' + (kreaOption.disabled ? '（未就绪）' : ''))
     syncLoras(status.loras)
+    defaultLora = status.default_lora
+    if (defaultsPending && defaultLora !== undefined && (status.default_model === DEFAULT_MODEL ||
+        (status.default_model === KREA_MODEL && !kreaOption.disabled))) {
+      setModel(status.default_model)
+    }
     await reconcileJob(status.job, expected)
     if (expected !== revision) return
     updateUI()
@@ -1422,7 +1462,7 @@ async function loadSourceFile(file, displayName = file?.name || '参考图', { s
     setSourcePreview()
     text(el('#source-name'), displayName)
     if (!modeChosen || (switchFromText && mode === 'text')) {
-      setMode(capabilities.controlnet_canny ? 'canny' : 'edit')
+      setMode(model === DEFAULT_MODEL && capabilities.controlnet_canny ? 'canny' : 'edit')
     }
     view = mode === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
     notice = noticeText
@@ -1473,7 +1513,7 @@ form.onsubmit = event => {
   }
   const [width, height] = sizeField.value.split('x').map(Number)
   try {
-    const payload = generationPayload({ mode, source: sourceData, capabilities, width, height,
+    const payload = generationPayload({ model, mode, source: sourceData, capabilities, width, height,
       prompt: promptField.value, steps: stepsField.valueAsNumber, seed: seedField.value === '' ? null : seedField.valueAsNumber,
       imageStrength: el('#image-strength').valueAsNumber, controlStrength: el('#control-strength').valueAsNumber,
       review: reviewField.checked, reviewPrompt: reviewPrompt.value, lora: currentLora(), loraScale: loraScale.valueAsNumber,
@@ -1485,7 +1525,7 @@ form.onsubmit = event => {
   } catch (error) { editDraft(errorText(error)) }
 }
 reverseButton.onclick = () => {
-  if (!reverseButton.disabled) void submit('reverse', reversePayload(sourceData, instructionField.value), reverseButton)
+  if (!reverseButton.disabled) void submit('reverse', reversePayload(sourceData, instructionField.value, model), reverseButton)
 }
 cancelButton.onclick = () => { void cancelJob(run) }
 useAsSourceButton.onclick = () => { void useRecordAsSource(canvasResult) }
@@ -1616,10 +1656,16 @@ el('#clear-source').onclick = () => {
   sourceField.focus({ preventScroll: true })
 }
 function chooseMode(next) {
+  if (next === 'canny') defaultsPending = false
   if (next !== mode && sourceData) view = next === 'text' ? 'result' : next === 'canny' && capabilities.canny_preview ? 'overlay' : 'original'
   modeChosen = true
   setMode(next)
   editDraft()
+}
+modelField.onchange = () => {
+  const wasCanny = mode === 'canny'
+  setModel(modelField.value)
+  editDraft(wasCanny ? 'Krea 2 已切换到普通图生图。' : '')
 }
 for (const item of modes) {
   item.onclick = () => chooseMode(item.value)
@@ -1628,6 +1674,7 @@ for (const item of modes) {
 el('#image-strength').oninput = () => { rangeValue('#image-strength', '#strength-value'); editDraft() }
 el('#control-strength').oninput = () => { rangeValue('#control-strength', '#control-value'); editDraft() }
 loraField.onchange = () => {
+  defaultsPending = false
   const item = currentLora()
   if (item) setLoraScale(item.scale)
   editDraft()
