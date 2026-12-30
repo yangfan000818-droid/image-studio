@@ -42,7 +42,8 @@ ROOT = Path(__file__).resolve().parent
 Z_IMAGE_MODEL = 'z-image-turbo'
 MODEL = dict(name='Z-Image-Turbo', precision='BF16', quantization=None, steps=9, cli='mflux-generate-z-image-turbo')
 KREA_MODEL = 'krea-2'
-DEFAULT_LORA = 'auroral-nostalgia'
+KREA_STYLE = {'lumia-2-5d': 0.5, 'auroral-nostalgia': 0.5}
+LORA_FIELDS = ('lora', 'lora2')
 MODELS = {
     Z_IMAGE_MODEL: MODEL,
     KREA_MODEL: dict(name='Krea 2 Turbo', precision='Q4', quantization=4, steps=10, cli='mflux-generate-krea2'),
@@ -93,7 +94,7 @@ TERMINAL_JOB_TTL = 600
 MAX_TERMINAL_JOBS = 256
 LORA_IDS = ('xianxia', 'detail', 'character', 'anime', 'lyara', 'ink-style',
             'cg-portrait', 'dark-gothic', 'aw-portrait', 'pixel-art',
-            'gothic-lines', 'ob-portrait', 'impasto', 'auroral-nostalgia')
+            'gothic-lines', 'ob-portrait', 'impasto', 'auroral-nostalgia', 'lumia-2-5d')
 LORA_DIR = ROOT / 'models' / 'loras'
 LORA_MANIFEST = ROOT / 'script' / 'loras.json'
 LORA_MAX_SCALE = 1.5
@@ -107,6 +108,15 @@ HistoryId = Annotated[str, Field(pattern=f'^{ID_PATTERN.pattern}$')]
 
 def default_model():
     return KREA_MODEL if krea_available() else Z_IMAGE_MODEL
+
+
+def default_loras(model, loras):
+    if model != KREA_MODEL:
+        return []
+    available = {item['id']: item for item in loras if item['model'] == model and item['available']}
+    selected = [available[ident] for ident in KREA_STYLE if ident in available]
+    return [{'id': item['id'], 'scale': KREA_STYLE[item['id']] if len(selected) == 2 else item['scale']}
+            for item in selected]
 
 
 def model_for_prompt(data):
@@ -123,6 +133,7 @@ class TokenRequest(BaseModel):
     prompt: str = Field(min_length=1, max_length=PROMPT_LIMIT)
     control: Literal['canny'] | None = None
     lora: str | None = Field(default=None, max_length=64)
+    lora2: str | None = Field(default=None, min_length=1, max_length=64)
     model: Literal['z-image-turbo', 'krea-2'] = Field(default_factory=model_for_prompt)
 
     @model_validator(mode='after')
@@ -130,10 +141,18 @@ class TokenRequest(BaseModel):
         if self.control and self.model != Z_IMAGE_MODEL:
             raise ValueError('Canny 控轮廓仅支持 Z-Image-Turbo')
         # Selecting a model alone requests its original weights, including on template replay.
-        if self.model == KREA_MODEL and self.model_fields_set.isdisjoint({'model', 'lora', 'lora_scale'}):
-            entry = load_lora_manifest().get(DEFAULT_LORA)
-            if entry and entry['model'] == self.model and lora_available(entry):
-                self.lora = DEFAULT_LORA
+        if self.model == KREA_MODEL and self.model_fields_set.isdisjoint(
+                {'model', 'lora', 'lora_scale', 'lora2', 'lora2_scale'}):
+            styles = default_loras(self.model, lora_status_entries())
+            for field, style in zip(LORA_FIELDS, styles):
+                setattr(self, field, style['id'])
+        if self.lora2 is not None:
+            if not self.lora:
+                raise ValueError('指定 lora2 时必须同时指定 lora')
+            if self.lora == self.lora2:
+                raise ValueError('两项 LoRA 不能重复')
+            if self.model != KREA_MODEL:
+                raise ValueError('双 LoRA 叠加仅支持 Krea 2')
         return self
 
 
@@ -187,6 +206,7 @@ class Settings(TokenRequest, ImageInput):
     image_strength: float = Field(default=0.75, ge=0, le=1)
     control_strength: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     lora_scale: float | None = Field(default=None, ge=0, le=LORA_MAX_SCALE, allow_inf_nan=False)
+    lora2_scale: float | None = Field(default=None, gt=0, le=LORA_MAX_SCALE, allow_inf_nan=False)
     review_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
     retry_prompt: str | None = Field(default=None, min_length=1, max_length=PROMPT_LIMIT)
     check_color: str | None = Field(default=None, pattern='^[红橙金黄绿青蓝紫粉]$')
@@ -194,6 +214,17 @@ class Settings(TokenRequest, ImageInput):
     group: GroupName | None = None
     hidden: bool = False
     batch: Batch | None = None
+
+    @model_validator(mode='after')
+    def resolve_lora_scales(self):
+        if self.lora2_scale is not None and not self.lora2:
+            raise ValueError('指定 lora2_scale 时必须同时指定 lora2')
+        if self.lora2:
+            if self.lora_scale is None:
+                self.lora_scale = KREA_STYLE.get(self.lora)
+            if self.lora2_scale is None:
+                self.lora2_scale = KREA_STYLE.get(self.lora2)
+        return self
 
     @model_validator(mode='after')
     def check_batch(self):
@@ -434,28 +465,40 @@ def lora_entry(ident, model):
     return entry
 
 
-def effective_prompt(prompt, entry):
-    if entry and entry['trigger'] and entry['trigger'] not in prompt:
-        return f'{entry["trigger"]} {prompt}'
+def requested_loras(request):
+    entries = {}
+    for field in LORA_FIELDS:
+        ident = getattr(request, field)
+        if ident is None:
+            continue
+        if not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', ident):
+            raise LoraError('LoRA 必须使用已注册的 ID，不能填写本地路径或 URL', 422)
+        entries[field] = lora_entry(ident, request.model)
+    return entries
+
+
+def effective_prompt(prompt, entries):
+    for entry in reversed(entries.values()):
+        if entry['trigger'] and entry['trigger'] not in prompt:
+            prompt = f'{entry["trigger"]} {prompt}'
     return prompt
 
 
-async def prepare_lora_request(lora, lora_scale, prompt, model):
-    if lora is None:
-        if lora_scale is not None:
-            raise LoraError('指定 lora_scale 时必须同时指定 lora', 422)
-        return {}
-    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', lora):
-        raise LoraError('LoRA 必须使用已注册的 ID，不能填写本地路径或 URL', 422)
-    entry = lora_entry(lora, model)
-    scale = entry['scale'] if lora_scale is None else float(lora_scale)
-    if not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE):
-        raise LoraError('LoRA 强度必须大于 0 且不超过 1.5', 422)
-    effective = effective_prompt(prompt, entry)
+async def prepare_lora_request(settings, prompt):
+    if settings.lora is None and settings.lora_scale is not None:
+        raise LoraError('指定 lora_scale 时必须同时指定 lora', 422)
+    entries = requested_loras(settings)
+    effective = effective_prompt(prompt, entries)
     if len(effective) > PROMPT_LIMIT:
         raise LoraError('添加 LoRA 触发词后提示词超过 3000 字符，请缩短提示词', 422)
-    await verify_lora(entry)
-    fields = {'lora': entry['id'], 'lora_scale': scale}
+    fields = {}
+    for field, entry in entries.items():
+        scale = getattr(settings, field + '_scale')
+        if scale is not None and not (0 < scale <= LORA_MAX_SCALE):
+            raise LoraError('LoRA 强度必须大于 0 且不超过 1.5', 422)
+        await verify_lora(entry)
+        fields[field] = entry['id']
+        fields[field + '_scale'] = entry['scale'] if scale is None else scale
     if effective != prompt:
         fields['effective_prompt'] = effective
     return fields
@@ -481,26 +524,19 @@ def snapshot_lora(entry, folder):
     return snapshot
 
 
-async def prepare_lora_job(job, folder, *, reuse=False):
-    if 'lora' not in job:
-        if 'lora_scale' in job:
-            raise LoraError('任务缺少 lora 但带有 lora_scale', 409)
-        return None
-    entry = lora_entry(job['lora'], job['model'])
-    scale = job.get('lora_scale')
+async def prepare_lora_job(job, folder, *, field='lora', reuse=False):
+    entry = lora_entry(job[field], job['model'])
+    scale = job.get(field + '_scale')
     if (isinstance(scale, bool) or not isinstance(scale, (int, float))
             or not math.isfinite(scale) or not (0 < scale <= LORA_MAX_SCALE)):
         raise LoraError('任务中的 LoRA 强度无效', 409)
-    effective = job.get('effective_prompt', job['prompt'])
-    if not isinstance(effective, str) or not (1 <= len(effective) <= PROMPT_LIMIT):
-        raise LoraError('任务中的实际提示词无效', 409)
     if reuse and (folder / entry['file']).is_file():
-        return folder / entry['file'], float(scale), effective
+        return folder / entry['file'], float(scale)
     task = asyncio.create_task(asyncio.to_thread(snapshot_lora, entry, folder))
     path, cancelled = await await_task_with_cancel(task)
     if cancelled:
         raise asyncio.CancelledError
-    return path, float(scale), effective
+    return path, float(scale)
 
 
 def controlnet_cli():
@@ -537,15 +573,17 @@ def canny_preview_available():
         return False
 
 
-def build_render_args(job, folder, cli, weights, lora_path=None, lora_scale=None):
+def build_render_args(job, folder, cli, weights, loras=()):
     base_model = controlnet.BASE_MODEL if job.get('control') == 'canny' else job['model']
     args = [str(cli), '--model', str(weights), '--base-model', base_model,
             '--low-ram', '--no-exif', '--prompt', '-', '--output', str(folder / 'image.png')]
     if base_model == KREA_MODEL:
         args.extend(['--scheduler', 'euler', '--guidance', '1.0'])
-    if lora_path is not None:
+    for path, scale in loras:
+        args.extend(['--lora', str(path), str(scale)])
+    if loras:
         # Apply the low-rank matrices at runtime instead of merging a second set of dense weights.
-        args.extend(['--lora', str(lora_path), str(lora_scale), '--no-bake-lora'])
+        args.append('--no-bake-lora')
     if job.get('control') == 'canny':
         args.extend(['--control', f"canny:{folder / 'source.png'}:{job['control_strength']}"])
     elif job.get('mode') == 'image-to-image':
@@ -1273,9 +1311,16 @@ async def render(job, folder, lock, *, shared=None):
             except controlnet.WeightsError:
                 pass  # The request was cancelled while checking the snapshot.
             raise
-    lora = await prepare_lora_job(job, private, reuse=shared is not None)
-    lora_path, lora_scale, prompt = lora if lora else (None, None, job['prompt'])
-    args = build_render_args(job, folder, cli, weights, lora_path, lora_scale)
+    prompt = job.get('effective_prompt', job['prompt'])
+    if not isinstance(prompt, str) or not (1 <= len(prompt) <= PROMPT_LIMIT):
+        raise LoraError('任务中的实际提示词无效', 409)
+    loras = []
+    for field in LORA_FIELDS:
+        if field in job:
+            loras.append(await prepare_lora_job(job, private, field=field, reuse=shared is not None))
+        elif field + '_scale' in job:
+            raise LoraError(f'任务缺少 {field} 但带有 {field}_scale', 409)
+    args = build_render_args(job, folder, cli, weights, loras)
     start = time.monotonic()
     timings = job.setdefault('timings', {})
     timings['weights'] = round(start - preparing, 3)
@@ -1317,7 +1362,7 @@ async def render(job, folder, lock, *, shared=None):
         if exit_code or not (folder / 'image.png').is_file():
             logging.error('MFLUX exited %s: %s', proc.returncode, tail[-1200:])
             raise RuntimeError('MFLUX failed')
-        if lora_path is not None and 'unmatched keys in LoRA file' in tail:
+        if loras and 'unmatched keys in LoRA file' in tail:
             summary = ' | '.join(
                 line.strip() for line in tail.splitlines()
                 if 'keys matched' in line or 'unmatched keys in LoRA file' in line
@@ -1325,7 +1370,8 @@ async def render(job, folder, lock, *, shared=None):
             for secret in {job.get('prompt'), job.get('effective_prompt')}:
                 if secret:
                     summary = summary.replace(secret, '[prompt]')
-            logging.warning('LoRA %s loaded with unmatched keys: %s', job.get('lora'), summary)
+            styles = ', '.join(job[field] for field in LORA_FIELDS if field in job)
+            logging.warning('LoRA %s loaded with unmatched keys: %s', styles, summary)
     finished = time.monotonic()
     job['seconds'] = round(finished - start, 2)
     if sampling_started is None:
@@ -1337,8 +1383,9 @@ async def render(job, folder, lock, *, shared=None):
     memory = re.search(r'Peak MLX memory: ([\d.]+) GB', tail)
     job['peak_gb'] = float(memory[1]) if memory else None
     job['step'] = job['steps']
-    if not shared and lora_path is not None:
-        lora_path.unlink()
+    if not shared:
+        for path, _ in loras:
+            path.unlink()
     if not shared and is_canny:
         shutil.rmtree(weights)
 
@@ -1779,11 +1826,11 @@ async def status():
     model = default_model()
     config = MODELS[model]
     loras = lora_status_entries()
-    style = next((item['id'] for item in loras if item['id'] == DEFAULT_LORA
-                  and item['model'] == model and item['available']), None)
+    styles = default_loras(model, loras)
     return {'model': config['name'], 'precision': config['precision'], 'quantization': config['quantization'],
             'job': job,
-            'default_model': model, 'default_lora': style, 'history_revision': app.state.history_revision,
+            'default_model': model, 'default_lora': styles[0]['id'] if styles else None,
+            'default_loras': styles, 'history_revision': app.state.history_revision,
             'models': {Z_IMAGE_MODEL: MODEL, KREA_MODEL: {**MODELS[KREA_MODEL], 'available': model == KREA_MODEL}},
             'loras': loras,
             'capabilities': {'image_to_image': True, 'controlnet_canny': canny_available(),
@@ -1980,10 +2027,10 @@ async def prompt_usage(text, request):
 @app.post('/api/tokens')
 async def count_tokens(request: TokenRequest):
     try:
-        entry = lora_entry(request.lora, request.model) if request.lora else None
+        entries = requested_loras(request)
     except LoraError as exc:
         raise HTTPException(exc.status, str(exc)) from None
-    text = effective_prompt(request.prompt, entry)
+    text = effective_prompt(request.prompt, entries)
     usage = await prompt_usage(text, request)
     return {**usage, 'trigger_added': text != request.prompt}
 
@@ -2007,13 +2054,13 @@ async def start(settings: Settings):
         submission = {'client_id': settings.client_id, 'cancelled': False}
         app.state.submission = submission
     try:
-        lora_fields = await prepare_lora_request(settings.lora, settings.lora_scale, settings.prompt, settings.model)
+        lora_fields = await prepare_lora_request(settings, settings.prompt)
         if settings.model == KREA_MODEL and not krea_available():
             raise HTTPException(503, 'Krea 2 Turbo 不可用，请检查本地 Q4 权重和 mflux 命令。')
         await validate_budget(settings.prompt, lora_fields, settings, '提示词')
         retry = None
         if settings.retry_prompt:
-            retry = await prepare_lora_request(settings.lora, settings.lora_scale, settings.retry_prompt, settings.model)
+            retry = await prepare_lora_request(settings, settings.retry_prompt)
             await validate_budget(settings.retry_prompt, retry, settings, '补画提示词')
             retry['prompt'] = settings.retry_prompt
             if settings.seed is None:
@@ -2025,7 +2072,7 @@ async def start(settings: Settings):
     # No await between releasing the reservation and publishing the worker.
     if submission['cancelled']:
         raise HTTPException(409, '任务已取消')
-    private = {'image_data', 'lora', 'lora_scale', 'retry_prompt'}
+    private = {'image_data', 'lora', 'lora_scale', 'lora2', 'lora2_scale', 'retry_prompt'}
     if settings.control == 'canny':
         mode = 'controlnet'
     elif settings.image_data is not None:
@@ -2118,7 +2165,7 @@ def history_record(folder):
 
 @app.get('/api/templates')
 def templates():
-    fields = {'prompt', 'review_prompt', 'width', 'height', 'steps', 'seed', 'lora', 'lora_scale'}
+    fields = {'prompt', 'review_prompt', 'width', 'height', 'steps', 'seed', 'lora', 'lora_scale', 'lora2', 'lora2_scale'}
     presets = []
     for path in sorted((ROOT / 'script').glob('*/*.json')):
         if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
@@ -2132,6 +2179,8 @@ def templates():
             continue
         name = data.get('name')
         preset_fields = fields | {'model'} if 'model' in data else fields
+        if not settings.lora2:
+            preset_fields = preset_fields - {'lora2', 'lora2_scale'}
         presets.append(dict(settings.model_dump(include=preset_fields), mode='text-to-image',
                             name=name if isinstance(name, str) and name else path.stem))
     return presets

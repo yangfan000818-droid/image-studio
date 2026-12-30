@@ -174,6 +174,40 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((job['model'], job['steps']), ('z-image-turbo', 20))
         self.assertNotIn('lora', job)
 
+    async def test_krea_pair_defaults_tokens_and_explicit_single_styles(self):
+        lumia, aurora = 'lumia-2-5d', 'auroral-nostalgia'
+        self.enterContext(mock.patch.object(server, 'LORA_IDS', (aurora, lumia, 'detail')))
+        self.enterContext(mock.patch.object(server, 'krea_available', return_value=True))
+        measure = self.enterContext(mock.patch.object(server.prompt_budget, 'measure_krea', return_value={'remaining': 900}))
+        self.write_manifest([self.write_lora(lumia, model='krea-2', scale=1, trigger='mj25dstyle'),
+                             self.write_lora(aurora, model='krea-2', scale=1), self.write_lora('detail')])
+        styles = [{'id': lumia, 'scale': 0.5}, {'id': aurora, 'scale': 0.5}]
+        status = await server.status()
+        self.assertEqual((status['default_lora'], status['default_loras']), (lumia, styles))
+        await server.count_tokens(server.TokenRequest(prompt='boat'))
+        measure.assert_called_once_with(server.KREA_WEIGHTS, 'mj25dstyle boat')
+        for image in (None, 'source'):
+            job = await self.submit(prompt='boat', image_data=image, review_prompt='sail', retry_prompt='yacht')
+            self.assertEqual((job['lora'], job['lora_scale'], job['lora2'], job['lora2_scale']), (lumia, 0.5, aurora, 0.5))
+            self.assertEqual(job['effective_prompt'], 'mj25dstyle boat')
+            measure.assert_called_with(server.KREA_WEIGHTS, 'mj25dstyle yacht')
+        for ident in (lumia, aurora):
+            single = await self.submit(prompt='boat', lora=ident)
+            self.assertEqual((single['lora'], single['lora_scale']), (ident, 1))
+            self.assertNotIn('lora2', single)
+        reverse = await self.submit(prompt='mj25dstyle boat', lora=aurora, lora2=lumia)
+        self.assertEqual((reverse['lora_scale'], reverse['lora2_scale']), (0.5, 0.5))
+        self.assertNotIn('effective_prompt', reverse)
+        for options in ({'lora2': aurora}, {'lora2_scale': 0.5}, {'lora': lumia, 'lora2': lumia},
+                        {'lora': lumia, 'lora2': aurora, 'lora2_scale': 0}, {'lora': 'detail', 'lora2': aurora}):
+            with self.assertRaises(ValidationError):
+                server.Settings(prompt='boat', **options)
+        await self.assert_start_error(422, '仅适用于', prompt='boat', lora=lumia, lora2='detail')
+        (self.lora_dir / f'{aurora}.safetensors').unlink()
+        self.assertEqual((await server.status())['default_loras'], [{'id': lumia, 'scale': 1}])
+        self.assertNotIn('lora2', await self.submit(prompt='boat'))
+        await self.assert_start_error(409, '未安装', prompt='boat', lora=lumia, lora2=aurora)
+
     async def test_default_falls_back_when_optional_weights_are_missing(self):
         self.enterContext(mock.patch.object(server, 'LORA_IDS', ('auroral-nostalgia',)))
         self.write_manifest([self.make_entry('auroral-nostalgia', model='krea-2', scale=1)])
@@ -413,7 +447,7 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         source = self.lora_dir / entry['file']
         job = await self.submit(prompt='cat', lora='mj')
         folder = Path(tempfile.mkdtemp(dir=self.temp))
-        snapshot, _, _ = await server.prepare_lora_job(job, folder)
+        snapshot, _ = await server.prepare_lora_job(job, folder)
         self.assertEqual(snapshot.parent, folder)
         self.assertNotEqual(snapshot.stat().st_ino, source.stat().st_ino)
         source.write_bytes(b'bad-lora!')
@@ -592,6 +626,44 @@ class LoraTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([scale for _, scale in calls], [0.5, 0.8])
         self.assertEqual(calls[0][0], calls[1][0])
         self.assertFalse(calls[0][0].exists())
+        self.assertFalse(list(self.output.rglob('*.safetensors')))
+
+    async def test_dual_lora_batch_keeps_both_verified_snapshots_and_records(self):
+        lumia, aurora = 'lumia-2-5d', 'auroral-nostalgia'
+        self.enterContext(mock.patch.object(server, 'LORA_IDS', (aurora, lumia)))
+        self.enterContext(mock.patch.object(server, 'krea_available', return_value=True))
+        self.enterContext(mock.patch.object(server.prompt_budget, 'measure_krea', return_value={'remaining': 900}))
+        self.write_manifest([self.write_lora(lumia, b'first', model='krea-2', trigger='mj25dstyle'),
+                             self.write_lora(aurora, b'second', model='krea-2')])
+        calls = []
+
+        @contextlib.asynccontextmanager
+        async def process(args, lock):
+            self.assertEqual(args.count('--no-bake-lora'), 1)
+            pairs = [(Path(args[i + 1]).read_bytes(), float(args[i + 2]))
+                     for i, arg in enumerate(args) if arg == '--lora']
+            calls.append(pairs)
+            Image.new('RGB', (512, 512)).save(args[args.index('--output') + 1])
+            proc = mock.Mock()
+            proc.stdin.drain = mock.AsyncMock()
+            proc.stdout.read = mock.AsyncMock(return_value=b'')
+            proc.wait = mock.AsyncMock(return_value=0)
+            yield proc
+            proc.stdin.write.assert_called_once_with(b'mj25dstyle boat')
+
+        with mock.patch.object(server, 'OMLX', self.root), mock.patch.object(server, 'acquire_render_lock'), \
+                mock.patch.object(server, 'model_process', process), \
+                mock.patch.object(server, 'snapshot_lora', wraps=server.snapshot_lora) as snapshot:
+            job = await server.start(server.Settings(prompt='boat', width=512, height=512,
+                                                     batch={'field': 'lora_scale', 'values': [0.8, 1.0]}))
+            await server.app.state.worker
+        self.assertEqual(job['state'], 'done')
+        self.assertEqual(snapshot.call_count, 2)
+        self.assertEqual(calls, [[(b'first', 0.8), (b'second', 0.5)], [(b'first', 1), (b'second', 0.5)]])
+        for ident, scale in zip(job['batch_ids'], (0.8, 1)):
+            record = server.history_record(self.output / ident)
+            self.assertEqual((record['lora'], record['lora_scale'], record['lora2'], record['lora2_scale']),
+                             (lumia, scale, aurora, 0.5))
         self.assertFalse(list(self.output.rglob('*.safetensors')))
 
     async def test_base_render_does_not_pass_lora(self):

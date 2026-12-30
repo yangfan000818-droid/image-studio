@@ -1,4 +1,4 @@
-import { modelName } from './workflow.mjs?v=15'
+import { modelName, recordLoras } from './workflow.mjs?v=16'
 
 const storageKey = 'z-image.studio.templates.v1'
 
@@ -29,7 +29,7 @@ export function setupTemplates(api, capture, restore) {
       const info = document.createElement('span')
       info.className = 'hint'
       info.textContent = [local ? '我的模板' : '工程模板', modelName(item), item.width + ' × ' + item.height,
-        item.steps + ' 步', item.lora].filter(Boolean).join(' · ')
+        item.steps + ' 步', recordLoras(item).map(style => style.id).join(' + ')].filter(Boolean).join(' · ')
       use.append(title, info)
       use.onclick = () => {
         if (document.querySelector('#draft-fields').disabled) {

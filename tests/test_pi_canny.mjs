@@ -123,7 +123,10 @@ test("Pi uses the same original attachment in the two ordered jobs and returns P
 });
 
 test("status requests ten summaries, with full history only by ID and hidden details only by opt-in", async t => {
-	const visible = { ...renderJob, prompt: "帆船".repeat(200), review_prompt: "详细要求", vision: { verdict: "pass", evidence: "详细报告" } };
+	const visible = {
+		...renderJob, lora: "lumia-2-5d", lora_scale: 0.5, lora2: "auroral-nostalgia", lora2_scale: 0.5,
+		prompt: "帆船".repeat(200), review_prompt: "详细要求", vision: { verdict: "pass", evidence: "详细报告" },
+	};
 	const hidden = { ...visible, id: visionId, group: "剪纸候选", hidden: true };
 	let job = hidden;
 	const calls = studio(t, {
@@ -136,6 +139,9 @@ test("status requests ten summaries, with full history only by ID and hidden det
 	const byDefault = await query({});
 	assert.equal(byDefault.status.job, null);
 	assert.equal(byDefault.history[0].verdict, "pass");
+	assert.equal(byDefault.history[0].lora, "lumia-2-5d");
+	assert.equal(byDefault.history[0].lora2, "auroral-nostalgia");
+	assert.equal(byDefault.history[0].lora2_scale, 0.5);
 	assert.ok(byDefault.history[0].prompt.length < 100);
 	assert.doesNotMatch(JSON.stringify(byDefault), /详细|剪纸候选/);
 	job = { ...hidden, state: "generating", progress_step: 2 };
@@ -185,7 +191,98 @@ test("Krea 2 and its LoRA reach both generation endpoints together", async t => 
 	for (const { body } of renders) {
 		assert.equal(body.model, "krea-2");
 		assert.equal(body.lora, "auroral-nostalgia");
+		assert.ok(!("lora2" in body));
 	}
+});
+
+test("dual Krea LoRAs reach generation endpoints and keep omitted scales for server defaults", async t => {
+	const job = {
+		id: renderId, state: "done", model: "krea-2", width: 512, height: 512,
+		lora: "lumia-2-5d", lora_scale: 0.5, lora2: "auroral-nostalgia", lora2_scale: 0.5,
+	};
+	const calls = studio(t, {
+		"/api/generate": () => Response.json(job), ["/api/jobs/" + renderId]: () => Response.json(job), ...imageReply(),
+	});
+	for (const name of ["z_image_generate", "z_image_edit"]) {
+		const params = { prompt, lora: " lumia-2-5d ", lora2: " auroral-nostalgia ", vision: false };
+		if (name === "z_image_edit") params.attachment = 1;
+		const tool = tools.get(name);
+		const input = validateToolArguments(tool, { type: "toolCall", id: "dual", name, arguments: params });
+		const result = await tool.execute("dual", input);
+		assert.match(result.content[0].text, /LoRA lumia-2-5d 强度 0\.5 \+ auroral-nostalgia 强度 0\.5/);
+	}
+	job.lora_scale = 1.2;
+	job.lora2_scale = 0.3;
+	const explicit = await tools.get("z_image_generate").execute("dual-scale", {
+		prompt, model: "krea-2", lora: "lumia-2-5d", lora_scale: 1.2, lora2: "auroral-nostalgia", lora2_scale: 0.3, vision: false,
+	});
+	assert.match(explicit.content[0].text, /LoRA lumia-2-5d 强度 1\.2 \+ auroral-nostalgia 强度 0\.3/);
+	const renders = calls.filter(call => call.endpoint === "/api/generate");
+	assert.equal(renders.length, 3);
+	for (const { body } of renders.slice(0, 2)) {
+		assert.equal(body.model, undefined);
+		assert.equal(body.lora, "lumia-2-5d");
+		assert.equal(body.lora2, "auroral-nostalgia");
+		assert.ok(!("lora_scale" in body));
+		assert.ok(!("lora2_scale" in body));
+	}
+	assert.deepEqual(
+		[renders[2].body.model, renders[2].body.lora, renders[2].body.lora_scale, renders[2].body.lora2, renders[2].body.lora2_scale],
+		["krea-2", "lumia-2-5d", 1.2, "auroral-nostalgia", 0.3],
+	);
+});
+
+test("a default Pi request leaves styles to the server and displays the resolved pair", async t => {
+	const job = {
+		id: renderId, state: "done", model: "krea-2", width: 512, height: 512,
+		lora: "lumia-2-5d", lora_scale: 0.5, lora2: "auroral-nostalgia", lora2_scale: 0.5,
+	};
+	const calls = studio(t, {
+		"/api/generate": () => Response.json(job), ["/api/jobs/" + renderId]: () => Response.json(job), ...imageReply(),
+	});
+	const result = await tools.get("z_image_generate").execute("default-pair", { prompt, vision: false });
+	assert.equal(calls[0].endpoint, "/api/generate");
+	for (const key of ["model", "lora", "lora_scale", "lora2", "lora2_scale"]) {
+		assert.ok(!(key in calls[0].body), `default request should omit ${key}`);
+	}
+	assert.match(result.content[0].text, /LoRA lumia-2-5d 强度 0\.5 \+ auroral-nostalgia 强度 0\.5/);
+
+	delete job.lora2;
+	delete job.lora2_scale;
+	job.lora_scale = 1;
+	const solo = await tools.get("z_image_generate").execute("default-solo", { prompt, vision: false });
+	assert.match(solo.content[0].text, /LoRA lumia-2-5d 强度 1，查看/);
+	assert.doesNotMatch(solo.content[0].text, /auroral-nostalgia/);
+});
+
+test("Pi rejects invalid dual LoRA combinations before any request and enforces schema bounds", async t => {
+	const calls = studio(t, {});
+	const generate = tools.get("z_image_generate");
+	const invalid = [
+		[{ prompt, lora2: "auroral-nostalgia", vision: false }, /lora2 需要同时提供 lora/],
+		[{ prompt, lora_scale: 0.5, vision: false }, /lora_scale 需要同时提供 lora/],
+		[{ prompt, lora: "lumia-2-5d", lora2_scale: 0.5, vision: false }, /lora2_scale 需要同时提供 lora2/],
+		[{ prompt, lora: "lumia-2-5d", lora2: " \t ", vision: false }, /lora2 不能为空/],
+		[{ prompt, lora: "lumia-2-5d", lora2: " lumia-2-5d ", vision: false }, /不能使用同一个风格/],
+		[{ prompt, model: "z-image-turbo", lora: "lumia-2-5d", lora2: "auroral-nostalgia", vision: false }, /仅支持 Krea 2/],
+	];
+	for (const [params, pattern] of invalid) await assert.rejects(generate.execute("bad-dual", params), pattern);
+	assert.deepEqual(calls, []);
+
+	const call = args => ({ type: "toolCall", id: "dual-schema", name: "z_image_generate", arguments: { prompt, ...args } });
+	assert.doesNotThrow(() => validateToolArguments(generate, call({
+		lora: "lumia-2-5d", lora_scale: 1.5, lora2: "auroral-nostalgia", lora2_scale: 1.5,
+	})));
+	for (const value of [0, -0.1, 1.51]) {
+		assert.throws(() => validateToolArguments(generate, call({
+			lora: "lumia-2-5d", lora2: "auroral-nostalgia", lora2_scale: value,
+		})), `lora2_scale=${value}`);
+	}
+	for (const name of ["z_image_generate", "z_image_edit"]) {
+		assert.ok(Object.hasOwn(tools.get(name).parameters.properties, "lora2"), name);
+		assert.ok(Object.hasOwn(tools.get(name).parameters.properties, "lora2_scale"), name);
+	}
+	assert.ok(!Object.hasOwn(tools.get("z_image_canny").parameters.properties, "lora2"));
 });
 
 test("token overflow reaches Pi before any polling or cancellation", async t => {
@@ -546,7 +643,10 @@ test("Pi merges equivalent render defaults and preserves explicit zero and diffe
 	});
 	const { session, faux, ask, reply, call } = await scriptedSession(t);
 	const defaults = { width: 768, height: 1024 };
-	const style = { model: "krea-2", lora: "auroral-nostalgia", lora_scale: 1, steps: 10 };
+	const style = {
+		model: "krea-2", lora: "lumia-2-5d", lora_scale: 0.5,
+		lora2: "auroral-nostalgia", lora2_scale: 0.5, steps: 10,
+	};
 	const edit = fields => call("z_image_edit", { prompt, attachment: 1, ...fields });
 	const canny = fields => call("z_image_canny", { instruction: "画帆船", attachment: 1, ...fields });
 	faux.setResponses([
@@ -567,7 +667,11 @@ test("Pi distinguishes the default Krea style from original models and Z-Image s
 	const { session, faux, ask, reply, call } = await scriptedSession(t);
 	const render = fields => call("z_image_generate", { prompt, vision: false, ...fields });
 	faux.setResponses([
-		reply([render({}), render({ model: "krea-2", lora: "auroral-nostalgia", steps: 10 }),
+		reply([render({}),
+			render({ model: "krea-2", lora: "lumia-2-5d", lora_scale: 0.5, lora2: "auroral-nostalgia", lora2_scale: 0.5, steps: 10 }),
+			render({ lora: "lumia-2-5d", lora2: "auroral-nostalgia" }),
+			render({ model: "krea-2", lora: "lumia-2-5d", steps: 10 }),
+			render({ model: "krea-2", lora: "auroral-nostalgia", steps: 10 }),
 			render({ model: "krea-2" }), render({ lora: "auroral-nostalgia", lora_scale: 0.7 }),
 			render({ model: "z-image-turbo" }), render({ lora: "detail" }),
 			render({ model: "z-image-turbo", lora: "detail", steps: 9 })]),
@@ -575,12 +679,18 @@ test("Pi distinguishes the default Krea style from original models and Z-Image s
 	]);
 	await ask("对比底模和风格。", 0);
 	const renders = calls.filter(item => item.endpoint === "/api/generate");
-	assert.deepEqual(renders.map(({ body }) => [body.model, body.lora, body.lora_scale]), [
-		[undefined, undefined, undefined], ["krea-2", undefined, undefined],
-		[undefined, "auroral-nostalgia", 0.7], ["z-image-turbo", undefined, undefined], [undefined, "detail", undefined],
+	assert.deepEqual(renders.map(({ body }) => [body.model, body.lora, body.lora_scale, body.lora2, body.lora2_scale]), [
+		[undefined, undefined, undefined, undefined, undefined],
+		["krea-2", "lumia-2-5d", undefined, undefined, undefined],
+		["krea-2", "auroral-nostalgia", undefined, undefined, undefined],
+		["krea-2", undefined, undefined, undefined, undefined],
+		[undefined, "auroral-nostalgia", 0.7, undefined, undefined],
+		["z-image-turbo", undefined, undefined, undefined, undefined],
+		[undefined, "detail", undefined, undefined, undefined],
 	]);
 	const results = session.messages.filter(message => message.role === "toolResult");
-	assert.deepEqual(results.map(message => message.isError), [false, true, false, false, false, false, true]);
+	assert.deepEqual(results.map(message => message.isError),
+		[false, true, true, false, false, false, false, false, false, true]);
 });
 
 test("blocked duplicates do not spend the allowance for distinct render variants", async t => {

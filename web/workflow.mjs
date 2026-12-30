@@ -35,6 +35,13 @@ export function formatScale(value) {
   return Number(number.toFixed(2)) === number ? number.toFixed(2) : String(number)
 }
 
+export function recordLoras(record) {
+  return [
+    { id: record?.lora, scale: record?.lora_scale },
+    { id: record?.lora2, scale: record?.lora2_scale }
+  ].filter(item => typeof item.id === 'string' && item.id.trim())
+}
+
 export function renderMode(job) {
   if (job?.mode === 'controlnet' || job?.control === 'canny') return 'canny'
   if (job?.mode === 'image-to-image' || job?.source_width) return 'edit'
@@ -88,13 +95,18 @@ export function generationPayload(settings) {
     payload.control_strength = settings.controlStrength
   } else {
     if (mode === 'edit') payload.image_strength = settings.imageStrength
-    if (settings.lora) {
-      if (recordModel(settings.lora) !== recordModel(settings)) throw new Error('所选 LoRA 与底模不匹配。')
-      if (!settings.lora.available) throw new Error('所选风格权重缺失，请安装权重或改选其他风格。')
-      const scale = settings.loraScale
-      if (!(scale > 0 && scale <= 1.5)) throw new Error('风格强度需大于 0 且不超过 1.5。')
-      payload.lora = settings.lora.id
-      payload.lora_scale = scale
+    if (settings.lora2 && (settings.model !== KREA_MODEL || !settings.lora || settings.lora.id === settings.lora2.id)) {
+      throw new Error('叠加需要两个不同的 Krea 2 LoRA。')
+    }
+    for (const key of ['lora', 'lora2']) {
+      const item = settings[key]
+      if (!item) continue
+      if (recordModel(item) !== recordModel(settings)) throw new Error('所选 LoRA 与底模不匹配。')
+      if (!item.available) throw new Error('所选风格权重缺失，请安装权重或改选其他风格。')
+      const scale = settings[key + 'Scale']
+      if (!Number.isFinite(scale) || !(scale > 0 && scale <= 1.5)) throw new Error('风格强度需大于 0 且不超过 1.5。')
+      payload[key] = item.id
+      payload[key + '_scale'] = scale
     }
   }
   return payload
@@ -220,8 +232,10 @@ export function sharedJobSummary(job, loras = []) {
   let loraText = '原始模型（不使用 LoRA）'
   if (modeKey === 'canny') loraText = 'Canny 不使用 LoRA'
   else if (data.lora) {
-    const found = Array.isArray(loras) ? loras.find(item => item?.id === data.lora) : undefined
-    loraText = (found?.name || data.lora) + (Number.isFinite(data.lora_scale) ? ' · ' + Number(data.lora_scale).toFixed(2) : '')
+    loraText = recordLoras(data).map(({ id, scale }) => {
+      const found = Array.isArray(loras) ? loras.find(item => item?.id === id) : undefined
+      return (found?.name || id) + (Number.isFinite(scale) ? ' · ' + formatScale(scale) : '')
+    }).join(' + ')
   }
   const rawPrompt = isVision ? data.question : data.prompt
   const prompt = typeof rawPrompt === 'string' ? rawPrompt.trim() : ''

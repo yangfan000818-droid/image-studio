@@ -6,8 +6,8 @@
 
 | 工具 | 用法 |
 | --- | --- |
-| `z_image_generate` | 传入 `prompt`，可选 `width`、`height`、`steps`、`seed`。返回任务 ID 和 PNG。 |
-| `z_image_edit` | 传入 `prompt`，从当前消息图片序号 `attachment`、项目内的 `image_path` 与历史图 `image_id` 中选一个。可传 `image_strength`，范围 0 到 1，默认 0.75，越高越接近参考图。 |
+| `z_image_generate` | 传入 `prompt`，可选 `width`、`height`、`steps`、`seed`。可用 `lora`/`lora_scale` 与 `lora2`/`lora2_scale` 选择或叠加 Krea 2 风格。返回任务 ID 和 PNG。 |
+| `z_image_edit` | 传入 `prompt`，从当前消息图片序号 `attachment`、项目内的 `image_path` 与历史图 `image_id` 中选一个。可传 `image_strength`，范围 0 到 1，默认 0.75，越高越接近参考图；LoRA 字段同 `z_image_generate`。 |
 | `z_image_canny` | 同样选一张原图。不传 `prompt` 则用 Qwen3-VL 按可选的 `instruction` 反推，再用同一张图做 Canny 生图。已有定稿可直接传 `prompt`。默认 `control_strength=0.85`、20 步，不使用原图保留度和 LoRA。 |
 | `z_image_vision` | 看图、识字、分析构图或反推提示词。图片来源同图生图，另传 `question`。当前消息第一张图片用 `attachment=1`。 |
 | `z_image_review` | 传入 `image_id`，返回历史 PNG 和视觉报告。可用 `review_prompt` 指定验收要求，省略时沿用原验收要求或原提示词。 |
@@ -16,7 +16,7 @@
 
 项目技能 [z-image](../.pi/skills/z-image/SKILL.md) 支持从一句灵感写成完整提示词，也可精简旧稿、设计系列画面、按参考图改绘和复核成图。Pi 可自动选用技能，也可用 `/skill:z-image` 显式调用。说“只写提示词”时直接得到可粘贴的正文。说“画出来”时由扩展提交到 Studio。
 
-参考图出图默认使用 Krea 2 + 极光旧梦。Pi 先用 `z_image_vision` 反推，再用同一张原图做普通图生图 `z_image_edit`。明确选择 Z-Image 时，要求保留原貌或细节、指定 LoRA 或原图保留度也用普通图生图，其余情况默认用 `z_image_canny`。用户明确指定模式时以指定为准。有定稿可跳过反推，要求先确认提示词时不生图。
+参考图出图默认使用 Krea 2 叠加 Lumia 2.5D 与极光旧梦。Pi 先用 `z_image_vision` 反推，再用同一张原图做普通图生图 `z_image_edit`。明确选择 Z-Image 时，要求保留原貌或细节、指定 LoRA 或原图保留度也用普通图生图，其余情况默认用 `z_image_canny`。用户明确指定模式时以指定为准。有定稿可跳过反推，要求先确认提示词时不生图。
 
 - `/skill:z-image 只写两版横幅插画提示词，天空邮局与白色信鸽，木刻版画和黏土定格各一版。`
 - `/skill:z-image 写一条竖版海报提示词，画面只有两行字“潮汐档案”和“TIDE / 07”，深色剪纸风格。`
@@ -50,19 +50,19 @@ python3.12 -m venv .venv
 PI_PACKAGE="$(npm root -g)/@earendil-works/pi-coding-agent" node --test tests/*.mjs
 ```
 
-## Krea 2 Turbo 与极光旧梦
+## Krea 2 Turbo、Lumia 2.5D 与极光旧梦
 
-打开或刷新 Studio 时，默认选中「Krea 2 Turbo · Q4」和「极光旧梦 · v1.3」，强度 1.0。想看底模效果时，在「画面风格」选「原始模型」。同一页面内切换底模会分别记住步数、风格和强度。
+打开或刷新 Studio 时，默认选中「Krea 2 Turbo · Q4」，叠加「光影柔梦 · Lumia 2.5D」与「极光旧梦 · v1.3」。在「风格」中选择其中任一款时，另一款会自动填入「叠加风格」。两项强度均默认为 0.5，可分别调节。在「叠加风格」选「不叠加」可单用第一项，在「风格」选「原始模型」可关闭两项。同一页面内切换底模会分别记住步数、风格和强度。
 
-Pi 可直接说「画一艘驶入暮色的红帆船」。`z_image_generate`、`z_image_edit` 和 `POST /api/generate` 同时省略 `model` 和 `lora` 时使用默认组合。Krea 2 默认 10 步、Euler、CFG 1.0。只传 `model="krea-2"` 或 `model="z-image-turbo"` 使用对应原始模型，Z-Image 普通生成默认 9 步。只指定 `lora` 时服务按清单选择底模。Canny 仅支持 Z-Image。
+Pi 可直接说「画一艘驶入暮色的红帆船」。`z_image_generate`、`z_image_edit` 和 `POST /api/generate` 同时省略 `model` 和风格字段时使用默认组合。Krea 2 默认 10 步、Euler、CFG 1.0。只传 `model="krea-2"` 或 `model="z-image-turbo"` 使用对应原始模型，Z-Image 普通生成默认 9 步。只指定 `lora` 时服务按清单选择底模。Canny 仅支持 Z-Image。
 
-`GET /api/status` 的 `default_model` 和 `default_lora` 显示本机当前默认值。Krea 2 缺失时默认用 Z-Image，只有极光旧梦缺失时默认用原始 Krea 2。
+`GET /api/status` 返回默认底模 `default_model` 和按加载顺序排列的 `default_loras`，每项包含 `id` 与 `scale`。兼容字段 `default_lora` 表示首项 ID。Krea 2 缺失时默认用 Z-Image。两项 LoRA 只有一项可用时，单用该项（1.0），都缺失时使用原始 Krea 2。
 
-新环境在项目根目录下载 [Krea 2 Turbo Q4](https://huggingface.co/mflux-community/krea-2-turbo-mflux-q4)（约 15.8 GB）和 [极光旧梦 v1.3 完整版 r128](https://huggingface.co/wangyunf/AURORAL-Nostalgia-v1.3)（约 914 MB），然后运行自检。
+新环境在项目根目录下载 [Krea 2 Turbo Q4](https://huggingface.co/mflux-community/krea-2-turbo-mflux-q4)（约 15.8 GB）、[极光旧梦 v1.3 完整版 r128](https://huggingface.co/wangyunf/AURORAL-Nostalgia-v1.3)（约 914 MB）和 [Lumia 2.5D Krea2 Cinematic Anime LoRA](https://huggingface.co/hogolic/Lumia-2.5D-Krea2-Cinematic-Anime-LoRA)（228,587,784 字节），然后运行自检。
 
 ```sh
 .venv/bin/hf download mflux-community/krea-2-turbo-mflux-q4 --revision fa0ba74dc2e50c4288a81216e05487c343196bf7 --local-dir models/krea-2-turbo-mflux-q4 --include '*.safetensors' --include '*.json' --include 'tokenizer/*'
-.venv/bin/python -B -m script.install_loras auroral-nostalgia
+.venv/bin/python -B -m script.install_loras lumia-2-5d auroral-nostalgia
 .venv/bin/python -B -m script.check_env
 ```
 
@@ -82,11 +82,12 @@ Studio 的画幅按钮按横屏、1:1、竖屏排列，默认选 16:9 的 1024 �
 
 ## 本地 LoRA
 
-Studio 的「画面风格」只列出与当前底模匹配的 LoRA，Z-Image 默认选原始模型。文生图和普通图生图每次可选一项 LoRA，选中后可调强度。复用历史参数会恢复底模、风格、强度与原始描述。原风格已移除时会提示并选回原始模型。Pi 会话用 `/reload` 刷新后可以直接说「用国风仙侠 LoRA 画一柄蓝水晶飞剑，粉色花瓣从剑旁飘过，横幅」，或「用细节增强 LoRA 重绘上一张，强度 0.45，原图保留度 0.6」。
+Studio 只列出与当前底模匹配的风格，Z-Image 默认选原始模型。复用历史参数会恢复底模、风格、强度与原始描述。原风格已移除时会提示并选回原始模型或剩余可用项。Pi 会话用 `/reload` 刷新后可以直接说「用国风仙侠 LoRA 画一柄蓝水晶飞剑，粉色花瓣从剑旁飘过，横幅」，或「用细节增强 LoRA 重绘上一张，强度 0.45，原图保留度 0.6」。
 
-| 风格 | ID | 初始强度 | 适用范围 |
+| 风格 | ID | 单用初始强度 | 适用范围 |
 | --- | --- | --- | --- |
-| 极光旧梦 · v1.3 | `auroral-nostalgia` | 1.00 | Krea 2 专用，适合电影光影和复古胶片质感，无固定触发词。其余风格用于 Z-Image |
+| 光影柔梦 · Lumia 2.5D | `lumia-2-5d` | 1.00 | Krea 2 专用，适合日系半写实动漫人像，自动添加 `mj25dstyle`。与极光旧梦叠加时默认 0.50 |
+| 极光旧梦 · v1.3 | `auroral-nostalgia` | 1.00 | Krea 2 专用，适合电影光影和复古胶片质感，无固定触发词。与 Lumia 2.5D 叠加时默认 0.50。其余风格用于 Z-Image |
 | 国风仙侠 | `xianxia` | 0.70 | 光影古风，适合古装人物。武器和特效另写进描述 |
 | 写意水墨 | `ink-style` | 0.90 | zyd232 Ink Style Z-Image v1.2，适合写意水墨山水、人物与夸张笔触，自动添加 `水墨风` |
 | 唯美动漫插画 | `anime` | 0.80 | Niji 风格插画，适合动漫人物与场景 |
@@ -101,9 +102,9 @@ Studio 的「画面风格」只列出与当前底模匹配的 LoRA，Z-Image 默
 | 细节增强 | `detail` | 0.40 | Detailer，突出毛发、织物和表面纹理 |
 | 角色一致性 | `character` | 0.90 | Character Design Sheet，方图分三栏画同一人物的正、侧、背面。跨场景可用单人参考图辅助，仍需核对身份 |
 
-Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lora_scale`，强度大于 0 且最大为 1.5。指定底模并省略这两项即可关闭 LoRA。服务按清单自动添加触发词，保存原始描述和变化后的 `effective_prompt`。补画沿用风格设置。查看 `GET /api/status` 的 `loras` 可知文件是否就位，生成时再核对完整 SHA-256。校验失败会中止该请求。
+Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` 和可选的 `lora2`。只指定 `lora` 时单用该项。叠加时两个 ID 必须不同且同属 Krea 2。可用 `lora_scale`、`lora2_scale` 分别调节对应强度，范围为大于 0 且不超过 1.5。省略强度时按单用或叠加的默认值生成。服务会自动添加触发词，保存原始描述和变化后的 `effective_prompt`。补画沿用风格设置。查看 `GET /api/status` 的 `loras` 可知文件是否就位，生成时再核对完整 SHA-256。校验失败会中止该请求。
 
-十四份权重共约 3.47 GB，保存在 `models/loras/`。[清单](../script/loras.json) 固定来源版本、大小与校验值。在项目根目录运行 `.venv/bin/python -B -m script.install_loras --check` 可离线核验。新环境用 `.venv/bin/python -B -m script.install_loras` 安装全部，末尾加 ID 如 `ink-style anime` 可仅安装指定项。已有文件只校验，损坏时先将该文件移出目录再补装。
+十五份权重共约 3.70 GB，保存在 `models/loras/`。[清单](../script/loras.json) 固定来源版本、大小与校验值。在项目根目录运行 `.venv/bin/python -B -m script.install_loras --check` 可离线核验。新环境用 `.venv/bin/python -B -m script.install_loras` 安装全部，末尾加 ID 如 `ink-style anime` 可仅安装指定项。已有文件只校验，损坏时先将该文件移出目录再补装。
 
 安装工具按区间下载，传输中断时在本次运行内重试，完整校验后才发布文件。收到生成请求时服务先预检，并在校验期间保留该请求的取消状态。取得生图排他锁后，服务用 macOS 的 `cp -cP` 在任务私有目录创建独立快照，核对快照的 SHA-256，再由 mflux 子进程以 `--low-ram --no-bake-lora` 按任务加载。子进程退出后清理快照。Qwen4 和 DFlash2 按下文的整组交接规则运行。
 
@@ -113,7 +114,7 @@ Pi 的两个出图工具和 `POST /api/generate` 接收 `lora` ID 与可选 `lor
 
 「保存当前参数」把底模、提示词、模式、尺寸、步数、种子、强度、风格和复核要求保存在当前浏览器的本地存储中。Krea 2 工程模板使用 `"model":"krea-2"`，缺省时按 Z-Image 处理。套用图生图模板后重新选择源图。自建模板可在弹窗中删除，工程模板由项目文件管理。
 
-模板记录成图时的 `lora`、`lora_scale`、`width`、`height`、`steps`、`prompt` 和 `review_prompt`（可选 `seed`，不选 LoRA 时 `lora`、`lora_scale` 为 `null`），`prompt` 逐字来自该次成图的 `params.json`，成图带 `review_prompt` 时一并照录，否则按画面描述补写。`swap_hints` 写明改哪一段可以换场景、表情、气质和画幅，`lessons` 记录本次调参得到的措辞结论，`verified` 记录已稳定项，`unstable` 记录逐次波动项，二者均可省略。同一目录或不同目录可以放任意多个模板。
+模板记录成图时的 `lora`、`lora_scale`、`lora2`、`lora2_scale`、`width`、`height`、`steps`、`prompt` 和 `review_prompt`（可选 `seed`，不选 LoRA 时 `lora`、`lora_scale`、`lora2`、`lora2_scale` 为 `null`），`prompt` 逐字来自该次成图的 `params.json`，成图带 `review_prompt` 时一并照录，否则按画面描述补写。`swap_hints` 写明改哪一段可以换场景、表情、气质和画幅，`lessons` 记录本次调参得到的措辞结论，`verified` 记录已稳定项，`unstable` 记录逐次波动项，二者均可省略。同一目录或不同目录可以放任意多个模板。
 
 复用主体或构图模板时，只替换 `swap_hints` 指名的段落，保留其余原文，避免影响已调好的姿势、比例和表情。
 
@@ -144,13 +145,13 @@ Studio 和 Pi 共用一个任务。额外的生图或看图请求返回 409。St
 3. 可填「想改哪些地方？」并点「反推提示词」。本地 Qwen3-VL 的结果填入提示词框，先检查或修改，再点生成，不会自动接着跑。已有定稿可直接写入；反推不用将图片送到外部。源图与草稿仅在当前页面保留，刷新后需要重新选择。
 4. 按需勾选「生成后视觉复核」，可单独填写验收标准，留空时按画面描述检查。成图可放大、下载或复用参数。复用参考图生成记录会恢复模式与强度，但仍需重新选择源图。
 
-输入描述后，Studio 通过 `POST /api/tokens` 使用对应模型的本地分词器，计算含聊天模板及自动添加的 LoRA 触发词在内的 Token 数量。Z-Image 上限为 512，Krea 2 上限为 1024，超出时提示需精简的数量与大致位置。`POST /api/generate` 在创建任务之前复查主提示词和补画提示词，超限返回 422。
+输入描述后，Studio 通过 `POST /api/tokens` 使用对应模型的本地分词器，计算含聊天模板及自动添加的 LoRA 触发词（可传 `lora` 与 `lora2`）在内的 Token 数量。Z-Image 上限为 512，Krea 2 上限为 1024，超出时提示需精简的数量与大致位置。`POST /api/generate` 在创建任务之前复查主提示词和补画提示词，超限返回 422。
 
 运行时显示已用时间。采样阶段参考当前图库页中模式、尺寸、步数、风格开关和复核设置相近的记录，以耗时中位数估算剩余时间。缺少样本或对照不同步数时省略预估。历史记录中的 `timings` 包含每张图的阶段耗时，加载、采样和输出的分界按 mflux 的进度信息估算。任务结束后 `elapsed_seconds` 记录整轮用时。
 
 ## 批量对照与图片对比
 
-在「批量对照」中选一项，输入 2–8 个不同数值，用中文或英文逗号分隔。支持种子、步数、LoRA 强度、普通图生图保留度和 Canny 轮廓强度。比较保留度时选择不同的实际重绘起点，例如 9 步下选 0.3、0.5、0.75。除种子对照外，整批固定同一颗种子，留空时只随机一次。
+在「批量对照」中选一项，输入 2–8 个不同数值，用中文或英文逗号分隔。支持种子、步数、LoRA 强度、普通图生图保留度和 Canny 轮廓强度。LoRA 强度对照调整第一项 `lora` 的 `lora_scale`。比较保留度时选择不同的实际重绘起点，例如 9 步下选 0.3、0.5、0.75。除种子对照外，整批固定同一颗种子，留空时只随机一次。
 
 API 在原生成请求中增加一个字段，例如 `"batch": {"field":"seed","values":[12,34,56]}`。可选字段为 `seed`、`steps`、`lora_scale`、`image_strength`、`control_strength`。批量和自动补画分开提交。整轮持有同一把渲染锁，复用任务私有的参考图及已校验的 LoRA 或 Canny 快照。每张独立保存，取消或失败时保留已完成图片。`batch_ids` 按生成顺序列出已保存图片，单张记录含 `batch_id` 和从 1 开始的 `batch_index`。
 

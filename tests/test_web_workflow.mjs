@@ -45,6 +45,22 @@ test('Krea 2 keeps its model and style together and estimates duration from the 
   assert.equal(estimatedSeconds(payload, [{ ...payload, seconds: 45 }, { ...payload, model: undefined, seconds: 10 }]), 45)
 })
 
+test('Krea pairs preserve both strengths in generation, edits and shared jobs', () => {
+  const model = 'krea-2'
+  const primary = { model, id: 'lumia-2-5d', available: true, name: '光影柔梦' }
+  const second = { model, id: 'auroral-nostalgia', available: true, name: '极光旧梦' }
+  const input = { ...settings, model, lora: primary, loraScale: 1, lora2: second, lora2Scale: 0.45 }
+  for (const mode of ['text', 'edit']) {
+    const payload = generationPayload({ ...input, mode })
+    assert.deepEqual([payload.lora, payload.lora_scale, payload.lora2, payload.lora2_scale], [primary.id, 1, second.id, 0.45])
+    assert.equal(sharedJobSummary(payload, [primary, second]).loraText, '光影柔梦 · 1.00 + 极光旧梦 · 0.45')
+  }
+  assert.throws(() => generationPayload({ ...input, lora2: primary }), /LoRA/)
+  assert.throws(() => generationPayload({ ...input, lora2: lora }), /LoRA/)
+  assert.throws(() => generationPayload({ ...input, lora2Scale: 0 }), /强度/)
+  assert.throws(() => generationPayload({ ...input, lora2: { ...second, available: false } }), /权重缺失/)
+})
+
 test('custom review criteria survive edits and an empty criterion follows the new prompt', () => {
   assert.equal(generationPayload({ ...settings, reviewPrompt: '  只有一条船  ' }).review_prompt, '只有一条船')
   assert.equal(generationPayload({ ...settings, reviewPrompt: ' ' }).review_prompt, settings.prompt.trim())

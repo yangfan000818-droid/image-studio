@@ -9,7 +9,9 @@ const BASE_URL = "http://127.0.0.1:7860";
 const MAX_SOURCE_BYTES = 12 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 24 * 1024 * 1024;
 const DEFAULT_IMAGE_STRENGTH = 0.75;
-const DEFAULT_LORA = "auroral-nostalgia";
+const DEFAULT_LORA = "lumia-2-5d";
+const DEFAULT_LORA2 = "auroral-nostalgia";
+const KREA_PAIR_SCALES = new Map([[DEFAULT_LORA, 0.5], [DEFAULT_LORA2, 0.5]]);
 const HISTORY_LIMIT = 10;
 const STATUS_TIMEOUT_MS = 10_000;
 const SUBMIT_TIMEOUT_MS = 30_000;
@@ -352,6 +354,17 @@ const renderFields = {
 	hidden: Type.Optional(Type.Boolean({ description: "仅在用户要求本轮从默认图库隐藏时传 true；省略默认可见。" })),
 };
 
+function loraSummary(job: JsonObject): string {
+	const entries: string[] = [];
+	const add = (id: unknown, scale: unknown) => {
+		if (typeof id !== "string" || !id) return;
+		entries.push(scale === undefined || scale === null ? id : `${id} 强度 ${scale}`);
+	};
+	add(job.lora, job.lora_scale);
+	add(job.lora2, job.lora2_scale);
+	return entries.length ? `，LoRA ${entries.join(" + ")}` : "";
+}
+
 async function generationResult(finished: Job, signal: AbortSignal | undefined) {
 	const first = isObject(finished.first) ? finished.first : undefined;
 	const fallback = finished.state !== "done" && first && isValidJobId(first.id) ? first.id : undefined;
@@ -367,7 +380,7 @@ async function generationResult(finished: Job, signal: AbortSignal | undefined) 
 		if (signal?.aborted) throw error;
 		previewFailed = true;
 	}
-	const style = finished.lora ? `，LoRA ${finished.lora} 强度 ${finished.lora_scale}` : "";
+	const style = loraSummary(finished);
 	const control = finished.control === "canny" ? `，Canny 强度 ${finished.control_strength}` : "";
 	signal?.throwIfAborted();
 	const reason = finished.state === "cancelled" ? "补画已取消" : "补画失败";
@@ -392,26 +405,34 @@ function generationTool(name: string, label: string, edit: boolean) {
 		name,
 		label,
 		description: edit
-			? "本地普通图生图，默认 Krea 2 Turbo + 极光旧梦。用项目路径 image_path、历史 image_id 或当前图片附件 attachment。image_strength 是原图保留度，越高越接近原图。"
-			: "本地文生图，默认 Krea 2 Turbo + 极光旧梦。可用 z_image_status 查看其他底模和风格 ID。",
+			? "本地普通图生图，默认 Krea 2 Turbo 叠加 Lumia 2.5D 与极光旧梦。用项目路径 image_path、历史 image_id 或当前图片附件 attachment。image_strength 是原图保留度，越高越接近原图。"
+			: "本地文生图，默认 Krea 2 Turbo 叠加 Lumia 2.5D 与极光旧梦。可用 z_image_status 查看其他底模和风格 ID。",
 		promptGuidelines: [
-			"省略 model 和 lora 默认使用 Krea 2 + 极光旧梦。点名极光旧梦时传 model=krea-2 和 lora=auroral-nostalgia。要求原始模型时只传底模 ID，默认用 model=krea-2。",
+			"省略 model 和风格时默认 Krea 2 叠加 Lumia 2.5D 与极光旧梦，两项强度均为 0.5。只用一项时传 lora，单用强度默认 1.0。指定叠加时用 lora 和 lora2 传不同的 Krea 2 风格。要求原始模型时只传底模 ID，默认用 model=krea-2。",
 			...(edit ? ["参考图默认用 z_image_edit。没有定稿先用 z_image_vision 反推目标画面，再把提示词和同一张原图交给 z_image_edit。用户指定模式优先。明确选择 Z-Image 且只参考轮廓、姿势或构图时可用 z_image_canny。"] : []),
 			`${name} 出图前读取项目技能 z-image。只写提示词时直接交付文本。用 review_prompt 提炼用户原始验收要求。仅在用户允许且开启视觉复核时传不同的 retry_prompt。需要风格时用 z_image_status 查 lora。依据视觉报告交付，无法确认要说明。`,
 		],
 		executionMode: "sequential",
 		parameters: Type.Object({
 			model: Type.Optional(Type.Union([Type.Literal("z-image-turbo"), Type.Literal("krea-2")], {
-				description: "省略底模和风格时默认 Krea 2 + 极光旧梦。只传底模 ID 可关闭 LoRA。",
+				description: "省略底模和风格时默认 Krea 2 叠加 Lumia 2.5D 与极光旧梦。只传底模 ID 可关闭 LoRA。",
 			})),
 			prompt: Type.String({ minLength: 1, maxLength: 3000 }),
 			lora: Type.Optional(Type.String({
 				minLength: 1, maxLength: 64,
-				description: "传入 status.loras 里与底模 model 匹配且可用的风格 ID。",
+				description: "传入 status.loras 里与底模 model 匹配且可用的风格 ID；可与 lora2 叠加第二个 Krea 2 风格。",
 			})),
 			lora_scale: Type.Optional(Type.Number({
 				exclusiveMinimum: 0, maximum: 1.5,
-				description: "画面风格强度，省略时使用清单默认值。",
+				description: "主画面风格强度，单用时默认按清单取值，叠加时默认 0.5。",
+			})),
+			lora2: Type.Optional(Type.String({
+				minLength: 1, maxLength: 64,
+				description: "第二个 Krea 2 风格 ID，与 lora 叠加；需要同时提供 lora，且不能与 lora 相同。",
+			})),
+			lora2_scale: Type.Optional(Type.Number({
+				exclusiveMinimum: 0, maximum: 1.5,
+				description: "第二个风格强度，默认 0.5，需要同时提供 lora2。",
 			})),
 			...reviewFields,
 			retry_prompt: Type.Optional(Type.String({
@@ -438,8 +459,16 @@ function generationTool(name: string, label: string, edit: boolean) {
 				throw new Error("补画需要开启视觉复核并提供不同于原提示词的 retry_prompt");
 			}
 			const lora = params.lora === undefined ? undefined : params.lora.trim();
+			const lora2 = params.lora2 === undefined ? undefined : params.lora2.trim();
 			if (params.lora !== undefined && !lora) throw new Error("lora 不能为空");
+			if (params.lora2 !== undefined && !lora2) throw new Error("lora2 不能为空");
 			if (params.lora_scale !== undefined && lora === undefined) throw new Error("lora_scale 需要同时提供 lora");
+			if (params.lora2 !== undefined && lora === undefined) throw new Error("lora2 需要同时提供 lora");
+			if (params.lora2_scale !== undefined && lora2 === undefined) throw new Error("lora2_scale 需要同时提供 lora2");
+			if (lora !== undefined && lora2 !== undefined && lora === lora2) {
+				throw new Error("lora 和 lora2 不能使用同一个风格");
+			}
+			if (lora2 !== undefined && params.model === "z-image-turbo") throw new Error("lora2 仅支持 Krea 2 风格");
 			const group = normalizeGroup(params.group);
 			if (params.vision === true) {
 				const status = await request("/api/status", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) });
@@ -466,6 +495,10 @@ function generationTool(name: string, label: string, edit: boolean) {
 				settings.lora = lora;
 				if (params.lora_scale !== undefined) settings.lora_scale = params.lora_scale;
 			}
+			if (lora2 !== undefined) {
+				settings.lora2 = lora2;
+				if (params.lora2_scale !== undefined) settings.lora2_scale = params.lora2_scale;
+			}
 			const finished = await runJob("generate", settings, signal, onUpdate);
 			return generationResult(finished, signal);
 		},
@@ -477,7 +510,7 @@ function cannyTool() {
 		name: "z_image_canny",
 		label: "Image Studio Canny 参考图生图",
 		description: "用参考图的 Canny 边缘保留轮廓并重新生图。附件 attachment、项目内 image_path 或历史 image_id 三选一。不传 prompt 时，先用本地 Qwen3-VL 看同一张图并按可选的 instruction 写提示词；已有完整提示词时传 prompt 跳过反推。",
-		promptSnippet: "参考图默认用 Krea 2 + 极光旧梦普通图生图。Canny 控轮廓仅支持 Z-Image。",
+		promptSnippet: "参考图默认用 Krea 2 + Lumia 2.5D 叠加极光旧梦普通图生图。Canny 控轮廓仅支持 Z-Image。",
 		promptGuidelines: [
 			"先读取 z-image 技能。只看图、只反推或先确认提示词时用 z_image_vision。出图时用户指定模式优先，默认用 z_image_edit。明确选用 Z-Image 且未要求保留原图细节、指定原图保留度或 LoRA 时，默认用 z_image_canny。",
 			"调用 z_image_canny 时默认不传 prompt，让 Qwen3-VL 反推；将用户要改动或保留的内容写进 instruction。已有完整定稿时传 prompt，不同时传 instruction。Canny 不使用原图保留度或 LoRA；不可用或有参数冲突时说明原因，不擅自换模式。",
@@ -561,11 +594,19 @@ function effectiveImageInput(name: string, input: JsonObject): JsonObject {
 	result.width ??= 768;
 	result.height ??= 1024;
 	if (typeof result.lora === "string") result.lora = result.lora.trim();
-	if (!canny && result.model === undefined && result.lora === undefined && result.lora_scale === undefined) {
+	if (typeof result.lora2 === "string") result.lora2 = result.lora2.trim();
+	const unspecified = result.model === undefined && result.lora === undefined && result.lora_scale === undefined
+		&& result.lora2 === undefined && result.lora2_scale === undefined;
+	if (!canny && unspecified) {
 		result.lora = DEFAULT_LORA;
+		result.lora2 = DEFAULT_LORA2;
 	}
-	result.model ??= result.lora === DEFAULT_LORA ? "krea-2" : "z-image-turbo";
-	if (result.lora === DEFAULT_LORA) result.lora_scale ??= 1;
+	const pairedScale = typeof result.lora === "string" ? KREA_PAIR_SCALES.get(result.lora) : undefined;
+	if (pairedScale !== undefined) {
+		result.lora_scale ??= result.lora2 ? pairedScale : 1;
+		if (typeof result.lora2 === "string") result.lora2_scale ??= KREA_PAIR_SCALES.get(result.lora2);
+	}
+	result.model ??= pairedScale !== undefined ? "krea-2" : "z-image-turbo";
 	result.steps ??= canny ? 20 : result.model === "krea-2" ? 10 : 9;
 	if (canny) result.control_strength ??= 0.85;
 	if (name === "z_image_edit") result.image_strength ??= DEFAULT_IMAGE_STRENGTH;
@@ -717,7 +758,7 @@ function statusSummary(record: JsonObject, showHidden: boolean) {
 		return { id, state, progress_step, progress_steps };
 	}
 	const keys = ["id", "state", "model", "mode", "width", "height", "steps", "seed", "image_strength", "control_strength",
-		"lora", "lora_scale", "created", "seconds", "group", "hidden", "progress_step", "progress_steps", "result_id", "batch_index"];
+		"lora", "lora_scale", "lora2", "lora2_scale", "created", "seconds", "group", "hidden", "progress_step", "progress_steps", "result_id", "batch_index"];
 	const summary: JsonObject = {};
 	for (const key of keys) {
 		if (record[key] !== undefined) summary[key] = record[key];

@@ -1,4 +1,4 @@
-import { MODE_LABELS, MODAL_ZOOM_STEPS, VERDICTS, renderMode, stepZoom, formatScale, modelName, supportedModel } from './workflow.mjs?v=15'
+import { MODE_LABELS, MODAL_ZOOM_STEPS, VERDICTS, renderMode, stepZoom, formatScale, modelName, supportedModel, recordLoras } from './workflow.mjs?v=16'
 
 const MAX_ZOOM = MODAL_ZOOM_STEPS.at(-1)
 const MAX_LCS_CELLS = 1_000_000
@@ -24,10 +24,9 @@ function formatFixed(value) {
 
 function loraSummary(record) {
   if (renderMode(record) === 'canny') return '不使用（Canny）'
-  const id = textValue(record?.lora)
-  if (!id) return '原始模型'
-  const scale = asNumber(record?.lora_scale)
-  return id + (scale === undefined ? '' : ' · ' + formatFixed(scale))
+  return recordLoras(record).map(({ id, scale }) =>
+    id.trim() + (asNumber(scale) === undefined ? '' : ' · ' + formatFixed(scale))
+  ).join(' + ') || '原始模型'
 }
 
 function visionSummary(record) {

@@ -6,7 +6,7 @@
   <title>Image Studio</title>
   <link rel="stylesheet" href="/studio.css?v=29">
   <link rel="stylesheet" href="/compare.css">
-  <script type="module" src="/studio.js?v=58"></script>
+  <script type="module" src="/studio.js?v=60"></script>
 </head>
 <body>
 <header class="topbar" id="top">
@@ -149,8 +149,17 @@
                 </div>
                 <div class="range-field" id="lora-strength" hidden>
                   <label for="lora-scale">风格强度</label>
-                  <input id="lora-scale" type="range" min="0.05" max="1.5" step="0.05" value="0.6">
-                  <output id="lora-scale-value" for="lora-scale">0.60</output>
+                  <input id="lora-scale" type="range" min="0.05" max="1.5" step="0.05" value="0.5">
+                  <output id="lora-scale-value" for="lora-scale">0.50</output>
+                </div>
+                <div class="lora-row" id="lora2-options" hidden>
+                  <label for="lora2">叠加风格</label>
+                  <select id="lora2"><option value="">不叠加</option></select>
+                </div>
+                <div class="range-field" id="lora2-strength" hidden>
+                  <label for="lora2-scale">叠加强度</label>
+                  <input id="lora2-scale" type="range" min="0.05" max="1.5" step="0.05" value="0.5">
+                  <output id="lora2-scale-value" for="lora2-scale">0.50</output>
                 </div>
                 <p class="hint" id="lora-hint" hidden></p>
               </div>

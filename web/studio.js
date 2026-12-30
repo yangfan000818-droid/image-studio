@@ -4,12 +4,12 @@ import {
   historyGroups, filterHistoryRecords, historyActionsDisabled,
   outlineTarget, reversePayload, reverseAnswer, sampling, resultImageId, jobPhase, workflowNodes,
   stepZoom, fitBox, sharedJobSummary, formatScale,
-  DEFAULT_MODEL, KREA_MODEL, recordModel, modelName, supportedModel
-} from './workflow.mjs?v=15'
+  DEFAULT_MODEL, KREA_MODEL, recordModel, modelName, supportedModel, recordLoras
+} from './workflow.mjs?v=16'
 import { isValidSize, setupSizes } from './sizes.mjs'
-import { openComparison } from './compare.mjs?v=2'
-import { setupTemplates } from './templates.mjs?v=2'
-import { estimatedSeconds, promptMeter, syncBatch, timingText } from './creation.mjs?v=2'
+import { openComparison } from './compare.mjs?v=3'
+import { setupTemplates } from './templates.mjs?v=3'
+import { estimatedSeconds, promptMeter, syncBatch, timingText } from './creation.mjs?v=3'
 
 const el = selector => document.querySelector(selector)
 const text = (node, value) => { if (node.textContent !== value) node.textContent = value }
@@ -35,6 +35,8 @@ const stepsField = el('#steps')
 const seedField = el('#seed')
 const loraField = el('#lora')
 const loraScale = el('#lora-scale')
+const lora2Field = el('#lora2')
+const lora2Scale = el('#lora2-scale')
 const loraHint = el('#lora-hint')
 const reviewField = el('#review')
 const reviewPrompt = el('#review-prompt')
@@ -138,7 +140,7 @@ let modeChosen = false
 let model = DEFAULT_MODEL
 let models = {}
 let defaultsPending = true
-let defaultLora
+let defaultLoras = []
 const stepsByMode = { [DEFAULT_MODEL]: String(DEFAULT_STEPS.text), canny: String(DEFAULT_STEPS.canny) }
 const stylesByModel = new Map()
 let sourceData
@@ -257,33 +259,46 @@ function rangeValue(id, valueId, value) {
   text(el(valueId), formatScale(input.value))
   syncRange(input)
 }
-function setLoraScale(scale) {
+function setLoraScale(input, scale) {
   // Pi can supply values between the slider's normal increments.
-  loraScale.min = String(Math.min(0.05, scale))
-  loraScale.step = Number.isInteger(scale * 20) ? '0.05' : 'any'
-  loraScale.value = String(scale)
-  syncRange(loraScale)
+  input.min = String(Math.min(0.05, scale))
+  input.step = Number.isInteger(scale * 20) ? '0.05' : 'any'
+  input.value = String(scale)
+  syncRange(input)
 }
 function loraDescription(record) {
-  if (!record.lora) return ''
-  const item = loras.find(lora => lora.id === record.lora)
-  const scale = Number.isFinite(record.lora_scale) ? ' ' + formatScale(record.lora_scale) : ''
-  return '风格 ' + (item?.name || record.lora) + scale + (item?.available ? '' : '（权重缺失）')
+  const styles = recordLoras(record).map(({ id, scale }) => {
+    const item = loras.find(lora => lora.id === id)
+    return (item?.name || id) + (Number.isFinite(scale) ? ' ' + formatScale(scale) : '') + (item?.available ? '' : '（权重缺失）')
+  })
+  return styles.length ? '风格 ' + styles.join(' + ') : ''
 }
-function currentLora() {
-  return loras.find(item => item.model === model && item.id === loraField.value)
+function currentLora(id = loraField.value) {
+  return loras.find(item => item.model === model && item.id === id)
+}
+function selectedLoras() {
+  return [
+    { id: loraField.value, scale: loraScale.valueAsNumber },
+    { id: lora2Field.value, scale: lora2Scale.valueAsNumber }
+  ].filter(style => style.id)
 }
 function updateLoraUI() {
   const id = loraField.value
   const item = currentLora()
+  const second = currentLora(lora2Field.value)
   el('#lora-options').hidden = mode === 'canny'
   el('#canny-lora-note').hidden = mode !== 'canny'
   el('#lora-strength').hidden = !id
+  el('#lora2-options').hidden = !id || model !== KREA_MODEL
+  el('#lora2-strength').hidden = !lora2Field.value
+  text(el('#lora2-scale-value'), formatScale(lora2Scale.value))
+  text(batchField.querySelector('[value="lora_scale"]'), lora2Field.value ? '第一项 LoRA 强度' : 'LoRA 强度')
   loraHint.hidden = !id
   text(el('#lora-scale-value'), formatScale(loraScale.value))
   let hint = ''
   if (id && !item?.available) hint = '「' + (item?.name || id) + '」权重缺失，请安装权重或改选其他风格。'
-  else if (id) hint = (item.hint || '已选择该画面风格。') + (item.trigger ? ' 生成时自动补上触发词。' : '')
+  else if (lora2Field.value && !second?.available) hint = '叠加风格权重缺失，请安装权重或取消叠加。'
+  else if (id) hint = (item.hint || '已选择该画面风格。') + (item.trigger || second?.trigger ? ' 生成时自动补上触发词。' : '')
   text(loraHint, hint)
 }
 function syncLoras(value) {
@@ -299,11 +314,12 @@ function syncLoras(value) {
   if (signature === loraSignature) return
   loraSignature = signature
   loras = items
-  showLoras(loraField.value)
+  showLoras(selectedLoras())
   if (canvasResult) showCanvasResult(canvasResult)
   if (galleryModal.open && modalRecord) renderGalleryModal(modalRecord)
 }
-function showLoras(selectedLora) {
+function showLoras([first, second]) {
+  const selectedLora = first?.id || ''
   const options = [new Option('原始模型（不使用 LoRA）', '')]
   const compatible = loras.filter(item => item.model === model)
   const remaining = new Map(compatible.map(item => [item.id, new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id)]))
@@ -321,6 +337,17 @@ function showLoras(selectedLora) {
   if (selectedLora && !compatible.some(item => item.id === selectedLora)) options.push(new Option(selectedLora + '（权重缺失）', selectedLora))
   loraField.replaceChildren(...options)
   loraField.value = selectedLora
+  if (first) setLoraScale(loraScale, Number.isFinite(first.scale) ? first.scale : currentLora()?.scale ?? 1)
+  const extra = [new Option('不叠加', '')]
+  if (model === KREA_MODEL && first) {
+    for (const item of compatible) {
+      if (item.id !== first.id) extra.push(new Option(item.name + (item.available ? '' : '（权重缺失）'), item.id))
+    }
+    if (second && !currentLora(second.id)) extra.push(new Option(second.id + '（权重缺失）', second.id))
+  }
+  lora2Field.replaceChildren(...extra)
+  lora2Field.value = second?.id || ''
+  if (second) setLoraScale(lora2Scale, Number.isFinite(second.scale) ? second.scale : currentLora(second.id)?.scale ?? 1)
 }
 function setModel(next) {
   defaultsPending = false
@@ -330,12 +357,10 @@ function setModel(next) {
     view = sourceData ? 'original' : 'result'
   }
   stepsByMode[model] = stepsField.value
-  stylesByModel.set(model, { id: loraField.value, scale: loraScale.valueAsNumber })
+  stylesByModel.set(model, selectedLoras())
   model = modelField.value = next
   stepsField.value = stepsByMode[model] ?? models[model].steps
-  const style = stylesByModel.get(model) ?? loras.find(item => item.model === model && item.id === defaultLora && item.available)
-  showLoras(style?.id || '')
-  if (style?.id) setLoraScale(style.scale)
+  showLoras(stylesByModel.get(model) ?? defaultLoras.filter(style => currentLora(style.id)?.available))
 }
 function setMode(next) {
   const bucket = value => value === 'canny' ? 'canny' : model
@@ -377,7 +402,10 @@ function captureTemplate() {
   if (reviewField.checked) record.review_prompt = reviewPrompt.value.trim() || record.prompt
   if (mode === 'edit') record.image_strength = el('#image-strength').valueAsNumber
   if (mode === 'canny') record.control_strength = el('#control-strength').valueAsNumber
-  else if (loraField.value) Object.assign(record, { lora: loraField.value, lora_scale: loraScale.valueAsNumber })
+  else if (loraField.value) {
+    Object.assign(record, { lora: loraField.value, lora_scale: loraScale.valueAsNumber })
+    if (lora2Field.value) Object.assign(record, { lora2: lora2Field.value, lora2_scale: lora2Scale.valueAsNumber })
+  }
   return record
 }
 function restore(record) {
@@ -411,10 +439,10 @@ function restore(record) {
   if (restoredMode !== 'text') messages.push('请重新选择参考图。')
   // A Canny record has no LoRA; keep the inactive ordinary-mode choice.
   if (restoredMode !== 'canny') {
-    const item = loras.find(lora => lora.model === model && lora.id === record.lora)
-    loraField.value = item?.id || ''
-    if (item) setLoraScale(Number.isFinite(record.lora_scale) ? record.lora_scale : item.scale)
-    else if (record.lora) messages.push('原风格已移除，已改用原始模型。')
+    const styles = recordLoras(record)
+    const known = styles.filter(style => currentLora(style.id))
+    if (known.length < styles.length) messages.push(known.length ? '部分风格已移除，已恢复剩余风格。' : '原风格已移除，已改用原始模型。')
+    showLoras(known)
   }
   editDraft(messages.join(' ') || '已复用生成参数。')
   if (restoredMode !== 'text') focusSection('#reference-panel', '#source-image')
@@ -1086,6 +1114,7 @@ function blockReason() {
   const reason = renderBlock(mode, sourceData, capabilities)
   if (reason) return reason
   if (mode !== 'canny' && loraField.value && !currentLora()?.available) return '所选 LoRA 权重缺失。'
+  if (mode !== 'canny' && lora2Field.value && !currentLora(lora2Field.value)?.available) return '叠加 LoRA 权重缺失。'
   if (reviewField.checked && !capabilities.vision) return '视觉模型不可用；请取消勾选复核或检查本地模型。'
   return ''
 }
@@ -1096,7 +1125,7 @@ function updateControls() {
   const precision = models[activeModel]?.precision
   text(el('#precision'), precision ? 'MLX · ' + precision : 'MLX')
   updateLoraUI()
-  updateBudget(capabilities.prompt_tokens ? promptField.value : '', mode, loraField.value, model)
+  updateBudget(capabilities.prompt_tokens ? promptField.value : '', mode, loraField.value, model, lora2Field.value)
   batchField.parentElement.hidden = !capabilities.batch
   if (!capabilities.batch) batchField.value = ''
   const batch = syncBatch(mode, Boolean(currentLora()))
@@ -1335,8 +1364,8 @@ async function poll() {
     kreaOption.disabled = !models[KREA_MODEL]?.available
     text(kreaOption, 'Krea 2 Turbo · Q4' + (kreaOption.disabled ? '（未就绪）' : ''))
     syncLoras(status.loras)
-    defaultLora = status.default_lora
-    if (defaultsPending && defaultLora !== undefined && (status.default_model === DEFAULT_MODEL ||
+    defaultLoras = status.default_loras ?? loras.filter(item => item.id === status.default_lora)
+    if (defaultsPending && status.default_lora !== undefined && (status.default_model === DEFAULT_MODEL ||
         (status.default_model === KREA_MODEL && !kreaOption.disabled))) {
       setModel(status.default_model)
     }
@@ -1517,6 +1546,7 @@ form.onsubmit = event => {
       prompt: promptField.value, steps: stepsField.valueAsNumber, seed: seedField.value === '' ? null : seedField.valueAsNumber,
       imageStrength: el('#image-strength').valueAsNumber, controlStrength: el('#control-strength').valueAsNumber,
       review: reviewField.checked, reviewPrompt: reviewPrompt.value, lora: currentLora(), loraScale: loraScale.valueAsNumber,
+      lora2: currentLora(lora2Field.value), lora2Scale: lora2Scale.valueAsNumber,
       group: groupField.value, hidden: hideResultField.checked })
     const batch = syncBatch(mode, Boolean(currentLora()))
     if (batchField.value && !batch) return batchValues.reportValidity()
@@ -1676,13 +1706,32 @@ el('#control-strength').oninput = () => { rangeValue('#control-strength', '#cont
 loraField.onchange = () => {
   defaultsPending = false
   const item = currentLora()
-  if (item) setLoraScale(item.scale)
+  const primary = defaultLoras.find(style => style.id === item?.id)
+  if (primary && defaultLoras.length === 2) {
+    const secondary = defaultLoras.find(style => style.id !== primary.id)
+    showLoras([primary, secondary])
+  } else {
+    showLoras(item ? [item] : [])
+  }
   editDraft()
 }
-loraScale.oninput = () => {
-  if (loraScale.step === 'any') setLoraScale(Math.max(0.05, Math.round(loraScale.valueAsNumber * 20) / 20))
-  syncRange(loraScale)
+lora2Field.onchange = () => {
+  const first = currentLora()
+  const second = currentLora(lora2Field.value)
+  const pairedScale = item => defaultLoras.find(style => style.id === item.id)?.scale ?? item.scale
+  // Switch between solo and paired defaults only if the primary slider still has its previous default.
+  if (first && loraScale.valueAsNumber === (second ? first.scale : pairedScale(first))) {
+    setLoraScale(loraScale, second ? pairedScale(first) : first.scale)
+  }
+  if (second) setLoraScale(lora2Scale, pairedScale(second))
   editDraft()
+}
+for (const input of [loraScale, lora2Scale]) {
+  input.oninput = () => {
+    if (input.step === 'any') setLoraScale(input, Math.max(0.05, Math.round(input.valueAsNumber * 20) / 20))
+    syncRange(input)
+    editDraft()
+  }
 }
 promptField.oninput = () => { reversed = false; editDraft() }
 instructionField.oninput = () => editDraft()

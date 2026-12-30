@@ -77,11 +77,15 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         (folder / 'bad.json').write_text(json.dumps(dict(settings, id='bad', width=100)))
         (folder / 'broken.json').write_text('{')
         (folder / 'legacy.json').write_text(json.dumps({'id': 'legacy', 'prompt': 'boat'}))
+        (folder / 'pair.json').write_text(json.dumps(dict(id='pair', model='krea-2', prompt='boat',
+                                                         lora='lumia-2-5d', lora2='auroral-nostalgia', lora2_scale=0.35)))
         with patch.object(server, 'ROOT', root), patch.object(server, 'krea_available', return_value=True):
             response = await self.client.get('/api/templates')
         self.assertEqual(response.status_code, 200)
         expected = {key: value for key, value in settings.items() if key not in ('id', 'swap_hints')}
-        preset, legacy = response.json()
+        preset, legacy, pair = response.json()
+        self.assertEqual((pair['model'], pair['lora_scale'], pair['lora2'], pair['lora2_scale']),
+                         ('krea-2', 0.5, 'auroral-nostalgia', 0.35))
         self.assertEqual(preset, dict(expected, mode='text-to-image'))
         self.assertEqual((legacy['steps'], legacy['lora']), (9, None))
         self.assertNotIn('model', legacy)

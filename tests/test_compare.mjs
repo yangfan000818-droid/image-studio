@@ -23,6 +23,10 @@ test('comparison keeps a zero seed and reports review, LoRA and strength differe
   assert.match(fields.strength.left, /0\.00/)
   assert.match(fields.strength.right, /0\.00/)
   assert.match(fields.lora.left, /ink-style/)
+  const pair = { lora: 'lumia-2-5d', lora_scale: 1, lora2: 'auroral-nostalgia', lora2_scale: 0.45 }
+  const styles = comparisonFields(pair, { ...pair, lora2_scale: 0.5 }).find(row => row.key === 'lora')
+  assert.match(styles.left, /auroral-nostalgia · 0.45/)
+  assert.equal(styles.same, false)
   const precise = comparisonFields({ ...right, control_strength: 0.501 }, { ...right, control_strength: 0.504 })
   assert.equal(precise.find(row => row.key === 'strength').same, false)
   for (const key of ['mode', 'strength', 'lora', 'vision', 'review']) assert.equal(fields[key].same, false)
