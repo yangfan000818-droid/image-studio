@@ -1,7 +1,7 @@
 #!/bin/zsh
 set -eu
 cd "${0:A:h}"
-label=local.yfan.z-image-turbo
+label=local.yfan.image-studio
 url=http://127.0.0.1:7860
 log="$PWD/studio.log"
 
@@ -26,7 +26,7 @@ if ! ready; then
   print "启动失败，请检查 7860 端口和 $log"
   exit 1
 fi
-print "Z-Image-Turbo  $url"
+print "Image Studio  $url"
 if [[ "${1:-}" != --serve-only ]]; then
   open "$url"
 fi

@@ -1,6 +1,6 @@
 # Pi 本地生图与 Qwen4 内存交接
 
-在仓库根目录运行 `./start.command`，打开 [Studio](http://127.0.0.1:7860/)。已有服务由 launchctl 管理。只启动服务可用 `./start.command --serve-only`。改动服务端后，先确认 Studio 没有运行中的任务，再重启 7860 服务。
+在仓库根目录运行 `./start.command`，打开 [Image Studio](http://127.0.0.1:7860/)。已有服务由 launchctl 管理。只启动服务可用 `./start.command --serve-only`。改动服务端后，先确认 Studio 没有运行中的任务，再重启 7860 服务。
 
 在本项目中启动 Pi 并允许加载项目扩展，或在启动时显式指定 `pi -e .pi/extensions/z-image.ts`。已打开的会话可用 `/reload` 重新加载扩展。工具只调用本机 7860。可以直接向 Pi 说「画一艘红帆船驶过雪山下的湖面，512 × 512，9 步」，然后说「用上一张图做参考，改成晚霞，原图保留度 0.5」。
 
@@ -216,7 +216,7 @@ launchctl setenv OMLX_DEV_SERVER_SCRIPT "$HOME/.omlx/bin/z-image/omlx_handoff.py
 open -gj --env OMLX_DEV_SERVER_SCRIPT="$HOME/.omlx/bin/z-image/omlx_handoff.py" "$HOME/Applications/oMLX.app"
 ```
 
-本机已安装用户级 `~/Library/LaunchAgents/local.yfan.omlx-handoff.plist`，登录时以 `RunAtLoad` 执行上面的 `/bin/launchctl setenv` 命令，脚本路径使用绝对路径。可用 `launchctl getenv OMLX_DEV_SERVER_SCRIPT` 核对。如果登录时应用比该任务启动得早，7860 会拒绝生图。等 8000 空闲后退出并重新打开应用。改过 `server.py` 时在 Studio 空闲后运行 `launchctl kill SIGTERM "gui/$(id -u)/local.yfan.z-image-turbo"`，由现有任务重启服务。
+本机已安装用户级 `~/Library/LaunchAgents/local.yfan.omlx-handoff.plist`，登录时以 `RunAtLoad` 执行上面的 `/bin/launchctl setenv` 命令，脚本路径使用绝对路径。可用 `launchctl getenv OMLX_DEV_SERVER_SCRIPT` 核对。如果登录时应用比该任务启动得早，7860 会拒绝生图。等 8000 空闲后退出并重新打开应用。改过 `server.py` 时在 Studio 空闲后运行 `launchctl kill SIGTERM "gui/$(id -u)/local.yfan.image-studio"`，由现有任务重启服务。
 
 在项目根目录核对当前运行的保护协议。
 

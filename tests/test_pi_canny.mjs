@@ -627,7 +627,7 @@ test("FastAPI validation errors list up to three field names and messages", asyn
 		assert.match(error.message, /prompt Field required/);
 		assert.match(error.message, /seed Input should be a valid integer/);
 		assert.doesNotMatch(error.message, /Fourth error is omitted/);
-		assert.doesNotMatch(error.message, /Z-Image 服务返回 422/);
+		assert.doesNotMatch(error.message, /Image Studio 服务返回 422/);
 		return true;
 	});
 	assert.deepEqual(calls.map(call => call.endpoint), ["/api/generate"]);

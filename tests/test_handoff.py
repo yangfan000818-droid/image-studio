@@ -646,10 +646,10 @@ class HandoffTests(unittest.IsolatedAsyncioTestCase):
             ('/Users/yfan/Applications/oMLX.app/Contents/MacOS/oMLX',
              '/Users/yfan/Applications/oMLX.app/Contents/MacOS/oMLX'),
             ('/usr/bin/grep', 'grep omlx_handoff.py'),
-            ('/Users/yfan/mywork/z-image/.venv/bin/python',
-             '/Users/yfan/mywork/z-image/.venv/bin/python -B /Users/yfan/mywork/z-image/server.py'),
-            ('/Users/yfan/mywork/z-image/.venv/bin/python3.12',
-             '/Users/yfan/mywork/z-image/.venv/bin/python3.12 -m unittest tests/test_handoff.py'),
+            ('/Users/yfan/mywork/image-studio/.venv/bin/python',
+             '/Users/yfan/mywork/image-studio/.venv/bin/python -B /Users/yfan/mywork/image-studio/server.py'),
+            ('/Users/yfan/mywork/image-studio/.venv/bin/python3.12',
+             '/Users/yfan/mywork/image-studio/.venv/bin/python3.12 -m unittest tests/test_handoff.py'),
             ('/usr/bin/vim', 'vim omlx_handoff.py'),
         ]
         for comm, args in positives:

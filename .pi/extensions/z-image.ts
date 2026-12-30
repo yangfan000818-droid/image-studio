@@ -55,11 +55,11 @@ function isValidJobId(value: unknown): value is string {
 
 function asJob(value: unknown): Job {
 	if (!isObject(value) || !isValidJobId(value.id)) {
-		throw new Error("Z-Image 服务返回了无效任务状态");
+		throw new Error("Image Studio 服务返回了无效任务状态");
 	}
 	const state = value.state;
 	if (typeof state !== "string" || !JOB_STATES.has(state)) {
-		throw new Error("Z-Image 服务返回了无效任务状态");
+		throw new Error("Image Studio 服务返回了无效任务状态");
 	}
 	return value as Job;
 }
@@ -127,7 +127,7 @@ async function request(pathname: string, options: RequestInit = {}) {
 	} catch (error) {
 		if (options.signal?.aborted || isAbortOrTimeout(error)) throw error;
 		if (error instanceof TypeError) {
-			throw new StudioError("无法连接本机 Z-Image 服务（http://127.0.0.1:7860），请先在项目根目录运行 ./start.command 启动服务。", { kind: "network" });
+			throw new StudioError("无法连接本机 Image Studio 服务（http://127.0.0.1:7860），请先在项目根目录运行 ./start.command 启动服务。", { kind: "network" });
 		}
 		throw error;
 	}
@@ -136,7 +136,7 @@ async function request(pathname: string, options: RequestInit = {}) {
 		body = await response.json();
 	} catch (error) {
 		if (options.signal?.aborted || isAbortOrTimeout(error)) throw error;
-		if (response.ok) throw new StudioError("Z-Image 服务响应无效", { status: response.status, kind: "invalid_response" });
+		if (response.ok) throw new StudioError("Image Studio 服务响应无效", { status: response.status, kind: "invalid_response" });
 		body = {};
 	}
 	if (!response.ok) {
@@ -148,7 +148,7 @@ async function request(pathname: string, options: RequestInit = {}) {
 		} else if (response.status === 413) {
 			detail = "请求体超过本机服务上限，请缩小图片后重试";
 		} else {
-			detail = `Z-Image 服务返回 ${response.status}`;
+			detail = `Image Studio 服务返回 ${response.status}`;
 		}
 		throw new StudioError(detail, { status: response.status, kind: "http" });
 	}
@@ -470,7 +470,7 @@ function generationTool(name: string, label: string, edit: boolean) {
 function cannyTool() {
 	return defineTool({
 		name: "z_image_canny",
-		label: "Z-Image Canny 参考图生图",
+		label: "Image Studio Canny 参考图生图",
 		description: "用参考图的 Canny 边缘保留轮廓并重新生图。附件 attachment、项目内 image_path 或历史 image_id 三选一。不传 prompt 时，先用本地 Qwen3-VL 看同一张图并按可选的 instruction 写提示词；已有完整提示词时传 prompt 跳过反推。",
 		promptSnippet: "参考图改绘默认走 Qwen3-VL 反推加 Canny；明确要求保留原貌或原图细节时优先普通图生图。",
 		promptGuidelines: [
@@ -740,8 +740,8 @@ export default function (pi: ExtensionAPI) {
 		});
 		return { messages };
 	});
-	pi.registerTool(generationTool("z_image_generate", "Z-Image 文生图", false));
-	pi.registerTool(generationTool("z_image_edit", "Z-Image 图生图", true));
+	pi.registerTool(generationTool("z_image_generate", "Image Studio 文生图", false));
+	pi.registerTool(generationTool("z_image_edit", "Image Studio 图生图", true));
 	pi.registerTool(cannyTool());
 	pi.registerTool(defineTool({
 		name: "z_image_vision",
@@ -762,7 +762,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 	pi.registerTool(defineTool({
 		name: "z_image_review",
-		label: "Z-Image 复核",
+		label: "Image Studio 复核",
 		description: "独立视觉复核历史图。用 review_prompt 给出验收标准，省略则读取原需求。已有报告时只在用户明确要求检查新项目时使用。",
 		executionMode: "sequential",
 		parameters: Type.Object({ image_id: Type.String({ pattern: JOB_ID_PATTERN }), ...reviewFields }, { additionalProperties: false }),
@@ -807,7 +807,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 	pi.registerTool(defineTool({
 		name: "z_image_status",
-		label: "Z-Image 状态",
+		label: "Image Studio 状态",
 		description: "查看本机 7860 的当前任务、模型能力、画面风格和最近十条生成摘要。传 image_id 查询单张完整记录。",
 		parameters: Type.Object({
 			image_id: imageFields.image_id,
@@ -821,14 +821,14 @@ export default function (pi: ExtensionAPI) {
 				request("/api/status", { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
 				request(path, { signal: withTimeout(signal, STATUS_TIMEOUT_MS) }),
 			]);
-			if (!isObject(statusValue) || !("job" in statusValue)) throw new Error("Z-Image 服务返回了无效状态");
+			if (!isObject(statusValue) || !("job" in statusValue)) throw new Error("Image Studio 服务返回了无效状态");
 			const status = { ...statusValue, job: statusValue.job === null ? null : statusSummary(asJob(statusValue.job), showHidden) };
 			const records = params.image_id ? [historyValue] : historyValue;
-			if (!Array.isArray(records)) throw new Error("Z-Image 服务返回了无效历史");
+			if (!Array.isArray(records)) throw new Error("Image Studio 服务返回了无效历史");
 			const history: JsonObject[] = [];
 			for (const item of records) {
 				if (!isObject(item) || !isValidJobId(item.id) || (params.image_id && item.id !== params.image_id)) {
-					throw new Error("Z-Image 服务返回了无效历史记录");
+					throw new Error("Image Studio 服务返回了无效历史记录");
 				}
 				if (!showHidden && item.hidden === true) continue;
 				const record = params.image_id ? item : statusSummary(item, showHidden);
@@ -841,7 +841,7 @@ export default function (pi: ExtensionAPI) {
 	}));
 	pi.registerTool(defineTool({
 		name: "z_image_cancel",
-		label: "取消 Z-Image",
+		label: "取消 Image Studio 任务",
 		description: "取消当前 7860 生图或看图任务。",
 		parameters: Type.Object({ id: Type.String({ pattern: JOB_ID_PATTERN }) }, { additionalProperties: false }),
 		async execute(_toolCallId, params, signal) {
@@ -853,7 +853,7 @@ export default function (pi: ExtensionAPI) {
 				if (!deadline.aborted || signal?.aborted) throw error;
 				job = asJob(await request(`/api/jobs/${params.id}`, { signal: withTimeout(signal, CANCEL_TIMEOUT_MS) }));
 			}
-			if (job.id !== params.id) throw new Error("Z-Image 服务返回了不匹配的取消任务");
+			if (job.id !== params.id) throw new Error("Image Studio 服务返回了不匹配的取消任务");
 			return { content: [{ type: "text", text: JSON.stringify(job) }], details: job };
 		},
 	}));
