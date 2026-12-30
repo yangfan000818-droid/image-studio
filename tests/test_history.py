@@ -71,7 +71,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         folder = root / 'script' / 'example'
         folder.mkdir(parents=True)
         settings = dict(id='boat', name='帆船', prompt='sailboat', width=1024, height=1280, steps=9,
-                        review_prompt='blue sail', lora=None, lora_scale=None, seed=0, style_recipe={'x': 'y'})
+                        review_prompt='blue sail', lora=None, lora_scale=None, seed=0, swap_hints={'color': 'blue'})
         (folder / 'boat.json').write_text(json.dumps(settings))
         (folder / 'duplicate.json').write_text(json.dumps(settings))
         (folder / 'bad.json').write_text(json.dumps(dict(settings, id='bad', width=100)))
@@ -79,7 +79,7 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(server, 'ROOT', root):
             response = await self.client.get('/api/templates')
         self.assertEqual(response.status_code, 200)
-        expected = {key: value for key, value in settings.items() if key not in ('id', 'style_recipe')}
+        expected = {key: value for key, value in settings.items() if key not in ('id', 'swap_hints')}
         self.assertEqual(response.json(), [dict(expected, mode='text-to-image')])
 
     async def test_gallery_index_tracks_edits_and_fetches_one_page_in_requested_order(self):
